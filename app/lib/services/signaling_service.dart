@@ -30,6 +30,7 @@ class SignalingService {
   String? _registeredPersonalId;
   String? _fcmToken;
   String? _apnsVoipToken;
+  Map<String, dynamic>? _webPushSubscription;
   String _platform = 'unknown';
 
   // Connection & Personal ID call callbacks (owned by Home/App shell)
@@ -190,11 +191,13 @@ class SignalingService {
     required String personalId,
     String? fcmToken,
     String? apnsVoipToken,
+    Map<String, dynamic>? webPushSubscription,
     required String platform,
   }) {
     _registeredPersonalId = personalId;
     if (fcmToken != null) _fcmToken = fcmToken;
     if (apnsVoipToken != null) _apnsVoipToken = apnsVoipToken;
+    if (webPushSubscription != null) _webPushSubscription = webPushSubscription;
     _platform = platform;
 
     connect();
@@ -209,6 +212,7 @@ class SignalingService {
       'personalId': _registeredPersonalId,
       'fcmToken': _fcmToken,
       'apnsVoipToken': _apnsVoipToken,
+      'webPushSubscription': _webPushSubscription,
       'platform': _platform,
     });
   }

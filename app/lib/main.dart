@@ -39,6 +39,24 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     return digitsOnly.length == 6 ? digitsOnly : null;
   }
 
+  String? get _initialCallerId {
+    if (!kIsWeb) return null;
+    final caller = Uri.base.queryParameters['caller']?.trim();
+    if (caller == null || caller.isEmpty) return null;
+    return caller;
+  }
+
+  String? get _initialCallUuid {
+    if (!kIsWeb) return null;
+    final uuid = Uri.base.queryParameters['callUuid']?.trim();
+    return (uuid != null && uuid.isNotEmpty) ? uuid : null;
+  }
+
+  bool get _autoJoinFromNotification {
+    if (!kIsWeb) return false;
+    return Uri.base.queryParameters['autojoin'] == '1';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -131,6 +149,9 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
       homeWidget = HomeScreen(
         personalId: _personalId!,
         initialRoomId: _initialRoomId,
+        initialCallerId: _initialCallerId,
+        initialCallUuid: _initialCallUuid,
+        autoJoinFromNotification: _autoJoinFromNotification,
         themeMode: _themeMode,
         onToggleTheme: _toggleThemeMode,
       );

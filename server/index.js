@@ -11,6 +11,7 @@ const { Server } = require('socket.io');
 const {
   initPushProviders,
   sendCallWakeupPush,
+  getVapidPublicKey,
   getPushStatus,
 } = require('./push_service');
 
@@ -57,6 +58,7 @@ function loadUsersFromDisk() {
             socketId: null, // Active sockets are always empty on server restart
             fcmToken: profile.fcmToken || null,
             apnsVoipToken: profile.apnsVoipToken || null,
+            webPushSubscription: profile.webPushSubscription || null,
             platform: profile.platform || 'unknown',
             updatedAt: profile.updatedAt || Date.now(),
           });
@@ -81,6 +83,7 @@ function schedulePersistUsers() {
           personalId: profile.personalId,
           fcmToken: profile.fcmToken,
           apnsVoipToken: profile.apnsVoipToken,
+          webPushSubscription: profile.webPushSubscription,
           platform: profile.platform,
           updatedAt: profile.updatedAt,
         };
@@ -103,6 +106,18 @@ app.get('/health', (_req, res) => {
     registeredUsers: users.size,
     push: getPushStatus(),
   });
+});
+
+// Public VAPID key for iOS 16.4+ PWA & Web Push subscriptions
+app.get('/api/push/vapid-public-key', (_req, res) => {
+  const publicKey = getVapidPublicKey();
+  if (!publicKey) {
+    return res.status(503).json({
+      ok: false,
+      error: 'WEB_PUSH_NOT_CONFIGURED',
+    });
+  }
+  return res.status(200).json({ ok: true, publicKey });
 });
 
 // Serve Flutter Web static build from ./public
@@ -208,6 +223,10 @@ io.on('connection', (socket) => {
       fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : existing.fcmToken || null,
       apnsVoipToken:
         payload.apnsVoipToken !== undefined ? payload.apnsVoipToken : existing.apnsVoipToken || null,
+      webPushSubscription:
+        payload.webPushSubscription !== undefined
+          ? payload.webPushSubscription
+          : existing.webPushSubscription || null,
       platform: payload.platform || existing.platform || 'unknown',
       updatedAt: Date.now(),
     };
@@ -219,7 +238,7 @@ io.on('connection', (socket) => {
     console.log(
       `[Users] Registered ID ${personalId} (socket=${socket.id}, platform=${profile.platform}, fcm=${Boolean(
         profile.fcmToken
-      )}, apns=${Boolean(profile.apnsVoipToken)})`
+      )}, apns=${Boolean(profile.apnsVoipToken)}, webPush=${Boolean(profile.webPushSubscription)})`
     );
 
     const res = { ok: true, personalId };

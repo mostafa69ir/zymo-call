@@ -1,6 +1,7 @@
 # Node / Server
 server/node_modules/
 server/users.json
+server/vapid-keys.json
 server/firebase-service-account.json
 server/apns-key.p8
 *.p8

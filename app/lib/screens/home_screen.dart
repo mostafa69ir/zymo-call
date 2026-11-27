@@ -9,6 +9,7 @@ import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
+import '../services/web_push_service.dart';
 import 'call_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -16,12 +17,18 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.personalId,
     this.initialRoomId,
+    this.initialCallerId,
+    this.initialCallUuid,
+    this.autoJoinFromNotification = false,
     required this.themeMode,
     required this.onToggleTheme,
   });
 
   final String personalId;
   final String? initialRoomId;
+  final String? initialCallerId;
+  final String? initialCallUuid;
+  final bool autoJoinFromNotification;
   final ThemeMode themeMode;
   final VoidCallback onToggleTheme;
 
@@ -38,6 +45,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _isRegistered = false;
   String? _validationError;
+  bool _webPushActive = false;
+  bool _enablingWebPush = false;
+  bool _handledAutoJoin = false;
 
   // Track active outgoing ringing call
   String? _outgoingTargetId;
@@ -65,7 +75,29 @@ class _HomeScreenState extends State<HomeScreen> {
     };
 
     _signaling.onUserRegistered = (_) {
-      if (mounted) setState(() => _isRegistered = true);
+      if (!mounted) return;
+      setState(() => _isRegistered = true);
+      if (widget.autoJoinFromNotification &&
+          widget.initialRoomId != null &&
+          !_handledAutoJoin) {
+        _handledAutoJoin = true;
+        if (widget.initialCallerId != null) {
+          _signaling.acceptCall(
+            callerId: widget.initialCallerId!,
+            targetId: widget.personalId,
+            roomId: widget.initialRoomId!,
+            callUuid: widget.initialCallUuid ?? '',
+          );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _enterCallRoom(
+              widget.initialRoomId!,
+              peerPersonalId: widget.initialCallerId,
+            );
+          }
+        });
+      }
     };
 
     _signaling.onIncomingCall = (data) {
@@ -132,13 +164,51 @@ class _HomeScreenState extends State<HomeScreen> {
       fcmToken: _pushCallKit.fcmToken,
       apnsVoipToken: _pushCallKit.apnsVoipToken,
     );
+
+    if (kIsWeb) {
+      _syncExistingWebPush();
+    }
   }
 
-  void _registerWithServer({String? fcmToken, String? apnsVoipToken}) {
+  Future<void> _syncExistingWebPush() async {
+    final existing = await WebPushService.getExistingSubscription();
+    if (!mounted) return;
+    if (existing != null) {
+      setState(() => _webPushActive = true);
+      _registerWithServer(webPushSubscription: existing);
+    }
+  }
+
+  Future<void> _handleEnableWebPush() async {
+    setState(() => _enablingWebPush = true);
+    final subscription = await WebPushService.enableAndSubscribe();
+    if (!mounted) return;
+    setState(() {
+      _enablingWebPush = false;
+      _webPushActive = subscription != null;
+    });
+    if (subscription != null) {
+      _registerWithServer(webPushSubscription: subscription);
+      _showSnackBar('Background call notifications enabled!');
+    } else {
+      _showSnackBar(
+        WebPushService.permission == 'denied'
+            ? 'Notification permission was blocked in browser settings.'
+            : 'Could not enable notifications on this browser.',
+      );
+    }
+  }
+
+  void _registerWithServer({
+    String? fcmToken,
+    String? apnsVoipToken,
+    Map<String, dynamic>? webPushSubscription,
+  }) {
     _signaling.registerUser(
       personalId: widget.personalId,
       fcmToken: fcmToken,
       apnsVoipToken: apnsVoipToken,
+      webPushSubscription: webPushSubscription,
       platform: _pushCallKit.platformName,
     );
   }
@@ -447,12 +517,68 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SizedBox(height: 12),
                           Text(
                             kIsWeb
-                                ? 'Keep this tab open to receive direct calls from mobile or web.'
+                                ? 'Share this permanent ID. Enable background alerts to receive call notifications even when this app is closed.'
                                 : 'Share this permanent ID. Incoming calls will ring your phone even when the app is closed.',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colorScheme.onSurfaceVariant,
                             ),
                           ),
+                          if (kIsWeb) ...[
+                            const SizedBox(height: 14),
+                            if (_webPushActive)
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.notifications_active_rounded,
+                                    size: 18,
+                                    color: Colors.green,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Background call alerts active',
+                                      style: theme.textTheme.labelLarge?.copyWith(
+                                        color: Colors.green,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else if (WebPushService.isIosBrowserNotInstalled)
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.surface.withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.ios_share_rounded,
+                                      size: 18,
+                                      color: colorScheme.primary,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'iPhone: Tap Share → Add to Home Screen, then open from Home Screen to enable background call alerts.',
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else if (WebPushService.isSupported)
+                              OutlinedButton.icon(
+                                onPressed: _enablingWebPush ? null : _handleEnableWebPush,
+                                icon: const Icon(Icons.notifications_outlined, size: 18),
+                                label: Text(
+                                  _enablingWebPush
+                                      ? 'Enabling Alerts...'
+                                      : 'Enable Background Call Alerts',
+                                ),
+                              ),
+                          ],
                           if (kIsWeb && widget.initialRoomId != null) ...[
                             const SizedBox(height: 16),
                             OutlinedButton.icon(

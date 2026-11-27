@@ -10,13 +10,21 @@ let apn = null;
 let apnProvider = null;
 let apnsTopic = null;
 
+let webpush = null;
+let webPushEnabled = false;
+let vapidPublicKey = null;
+
+const VAPID_KEYS_PATH = path.join(__dirname, 'vapid-keys.json');
+
 /**
- * Safely initializes Firebase Admin SDK (FCM) and Apple PushKit (APNs VoIP).
- * Never crashes the server if credential files or environment variables are absent.
+ * Safely initializes Firebase Admin SDK (FCM), Apple PushKit (APNs VoIP),
+ * and VAPID Web Push (for iOS 16.4+ PWA & desktop browsers).
+ * Never crashes the server if credentials or optional packages are absent.
  */
 function initPushProviders() {
   initFirebaseAdmin();
   initApnsVoip();
+  initWebPush();
 }
 
 function initFirebaseAdmin() {
@@ -101,6 +109,46 @@ function initApnsVoip() {
   }
 }
 
+function initWebPush() {
+  try {
+    webpush = require('web-push');
+  } catch (err) {
+    console.warn('[Push/Web] web-push package not installed yet. Skipping Web Push init.');
+    return;
+  }
+
+  try {
+    let publicKey = process.env.VAPID_PUBLIC_KEY;
+    let privateKey = process.env.VAPID_PRIVATE_KEY;
+    const subject = process.env.VAPID_SUBJECT || 'mailto:admin@zymoweb.com';
+
+    if (!publicKey || !privateKey) {
+      if (fs.existsSync(VAPID_KEYS_PATH)) {
+        const stored = JSON.parse(fs.readFileSync(VAPID_KEYS_PATH, 'utf8'));
+        publicKey = stored.publicKey;
+        privateKey = stored.privateKey;
+      } else {
+        const generated = webpush.generateVAPIDKeys();
+        publicKey = generated.publicKey;
+        privateKey = generated.privateKey;
+        fs.writeFileSync(
+          VAPID_KEYS_PATH,
+          JSON.stringify({ publicKey, privateKey }, null, 2),
+          'utf8'
+        );
+        console.log('[Push/Web] Generated new VAPID keypair and saved to ./vapid-keys.json');
+      }
+    }
+
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    vapidPublicKey = publicKey;
+    webPushEnabled = true;
+    console.log('[Push/Web] VAPID Web Push initialized successfully.');
+  } catch (err) {
+    console.error('[Push/Web] Failed to initialize VAPID Web Push:', err.message);
+  }
+}
+
 /**
  * Sends a high-priority data-only FCM push to wake Android devices and trigger CallKit.
  */
@@ -119,7 +167,6 @@ async function sendAndroidFcmCallPush({ fcmToken, callerId, roomId, callUuid, ty
       priority: 'high',
       ttl: 30 * 1000,
     },
-    // Data-only payload ensures FirebaseMessagingService.onMessageReceived runs even when backgrounded/terminated
     data: {
       type: String(type),
       callerId: String(callerId),
@@ -140,7 +187,7 @@ async function sendAndroidFcmCallPush({ fcmToken, callerId, roomId, callUuid, ty
 }
 
 /**
- * Sends an Apple PushKit VoIP notification over HTTP/2 APNs to wake iOS devices.
+ * Sends an Apple PushKit VoIP notification over HTTP/2 APNs to wake iOS native apps.
  */
 async function sendIosVoipCallPush({ apnsVoipToken, callerId, roomId, callUuid, type = 'incoming_call' }) {
   if (!apnsVoipToken) {
@@ -185,6 +232,52 @@ async function sendIosVoipCallPush({ apnsVoipToken, callerId, roomId, callUuid, 
 }
 
 /**
+ * Sends a VAPID Web Push notification to wake iOS 16.4+ PWA & desktop browsers.
+ */
+async function sendWebPushCallNotification({
+  webPushSubscription,
+  callerId,
+  roomId,
+  callUuid,
+  type = 'incoming_call',
+}) {
+  if (!webPushSubscription || !webPushSubscription.endpoint) {
+    return { sent: false, reason: 'NO_WEB_PUSH_SUBSCRIPTION' };
+  }
+  if (!webPushEnabled || !webpush) {
+    console.warn(`[Push/Web] Skipping Web Push for room=${roomId}: web-push not configured.`);
+    return { sent: false, reason: 'WEB_PUSH_NOT_CONFIGURED' };
+  }
+
+  const payload = JSON.stringify({
+    type: String(type),
+    callerId: String(callerId),
+    roomId: String(roomId),
+    callUuid: String(callUuid),
+    title: type === 'call_cancelled' ? 'Missed Call' : 'Incoming Video Call',
+    body:
+      type === 'call_cancelled'
+        ? `Personal ID ${callerId} cancelled the call.`
+        : `Personal ID ${callerId} is calling you. Tap to answer.`,
+    url: `https://call.zymoweb.com/?room=${encodeURIComponent(roomId)}&caller=${encodeURIComponent(
+      callerId
+    )}&callUuid=${encodeURIComponent(callUuid)}&autojoin=1`,
+  });
+
+  try {
+    await webpush.sendNotification(webPushSubscription, payload, {
+      TTL: 30,
+      urgency: 'high',
+    });
+    console.log(`[Push/Web] Sent Web Push (${type}) for room ${roomId}`);
+    return { sent: true };
+  } catch (err) {
+    console.error('[Push/Web] Failed to send Web Push:', err.statusCode || err.message);
+    return { sent: false, reason: String(err.statusCode || err.message) };
+  }
+}
+
+/**
  * Dispatches wake-up push notifications based on the target user's registered tokens.
  */
 async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, type = 'incoming_call' }) {
@@ -210,6 +303,16 @@ async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, t
     });
   }
 
+  if (targetProfile.webPushSubscription) {
+    results.webPush = await sendWebPushCallNotification({
+      webPushSubscription: targetProfile.webPushSubscription,
+      callerId,
+      roomId,
+      callUuid,
+      type,
+    });
+  }
+
   return results;
 }
 
@@ -217,6 +320,12 @@ module.exports = {
   initPushProviders,
   sendAndroidFcmCallPush,
   sendIosVoipCallPush,
+  sendWebPushCallNotification,
   sendCallWakeupPush,
-  getPushStatus: () => ({ fcmEnabled, apnsEnabled: Boolean(apnProvider) }),
+  getVapidPublicKey: () => vapidPublicKey,
+  getPushStatus: () => ({
+    fcmEnabled,
+    apnsEnabled: Boolean(apnProvider),
+    webPushEnabled,
+  }),
 };
