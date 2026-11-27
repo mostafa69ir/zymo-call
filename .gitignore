@@ -1,0 +1,24 @@
+# Node / Server
+server/node_modules/
+npm-debug.log*
+.env
+.env.*
+*.pem
+*.key
+.deploy_token
+deploy-upload/
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/pubspec.lock
+*.iml
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
