@@ -5,6 +5,7 @@ import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_id_screen.dart';
 import 'services/push_callkit_service.dart';
+import 'services/ringtone_service.dart';
 import 'services/signaling_service.dart';
 import 'services/user_identity_service.dart';
 
@@ -66,6 +67,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
 
   void _wireGlobalCallKitHandlers() {
     PushCallKitService.instance.onCallAccepted = (payload) {
+      RingtoneService.stop();
       final myId = _personalId ?? SignalingService.instance.registeredPersonalId;
       if (myId != null) {
         _acceptAndJoinCall(payload, myId);
@@ -73,6 +75,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     };
 
     PushCallKitService.instance.onCallDeclined = (payload) {
+      RingtoneService.stop();
       final myId = _personalId ?? SignalingService.instance.registeredPersonalId ?? '';
       SignalingService.instance.rejectCall(
         callerId: payload.callerId,

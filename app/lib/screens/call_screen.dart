@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../config/webrtc_config.dart';
 import '../services/push_callkit_service.dart';
+import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/webrtc_service.dart';
 
@@ -39,6 +40,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    RingtoneService.stop();
     _startCallSession();
   }
 
@@ -207,6 +209,7 @@ class _CallScreenState extends State<CallScreen> {
     _isCleaningUp = true;
 
     // Leave only the WebRTC room while keeping the user's Personal ID socket connected
+    RingtoneService.stop();
     _signaling.leaveRoom();
     _signaling.clearRoomCallbacks();
 

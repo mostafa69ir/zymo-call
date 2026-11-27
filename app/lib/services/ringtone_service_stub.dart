@@ -1,11 +1,23 @@
-/// Non-web stub for [RingtoneService].
-/// On Android and iOS, native CallKit handles incoming call ringtones.
+import 'package:flutter/services.dart';
+
+/// Native mobile/Chromebook (Android) ringtone controller backed by
+/// `MainActivity.kt`'s AudioTrack MethodChannel.
 class RingtoneService {
   RingtoneService._();
 
-  static void startOutgoingRingback() {}
+  static const MethodChannel _channel = MethodChannel(
+    'com.example.zymo_call/ringtone',
+  );
 
-  static void startIncomingRingtone() {}
+  static void startOutgoingRingback() {
+    _channel.invokeMethod<void>('startOutgoing').catchError((_) {});
+  }
 
-  static void stop() {}
+  static void startIncomingRingtone() {
+    _channel.invokeMethod<void>('startIncoming').catchError((_) {});
+  }
+
+  static void stop() {
+    _channel.invokeMethod<void>('stop').catchError((_) {});
+  }
 }

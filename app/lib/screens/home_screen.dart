@@ -75,6 +75,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (roomId.isEmpty) return;
 
       if (!kIsWeb) {
+        RingtoneService.startIncomingRingtone();
         PushCallKitService.showNativeIncomingCall(
           callUuid: callUuid,
           callerId: callerId,
@@ -105,6 +106,7 @@ class _HomeScreenState extends State<HomeScreen> {
     };
 
     _signaling.onCallCancelled = (data) {
+      RingtoneService.stop();
       final callUuid = data['callUuid']?.toString() ?? '';
       if (!kIsWeb && callUuid.isNotEmpty) {
         _pushCallKit.endCall(callUuid);
