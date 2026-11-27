@@ -141,7 +141,7 @@ import flutter_callkit_incoming
     audioPlayer = nil
   }
 
-  private func buildOutgoingRingbackWav() -> Data {
+  private func buildOutgoingRingbackWav() -> Foundation.Data {
     let sampleRate = 22050
     let totalSamples = Int(Double(sampleRate) * 3.6)
     var samples = [Int16](repeating: 0, count: totalSamples)
@@ -156,7 +156,7 @@ import flutter_callkit_incoming
     return encodeWav(samples: samples, sampleRate: sampleRate)
   }
 
-  private func buildIncomingRingtoneWav() -> Data {
+  private func buildIncomingRingtoneWav() -> Foundation.Data {
     let sampleRate = 22050
     let totalSamples = Int(Double(sampleRate) * 2.3)
     var samples = [Int16](repeating: 0, count: totalSamples)
@@ -203,17 +203,17 @@ import flutter_callkit_incoming
     }
   }
 
-  private func encodeWav(samples: [Int16], sampleRate: Int) -> Data {
+  private func encodeWav(samples: [Int16], sampleRate: Int) -> Foundation.Data {
     let dataSize = UInt32(samples.count * 2)
-    var data = Data(capacity: 44 + Int(dataSize))
+    var data = Foundation.Data(capacity: 44 + Int(dataSize))
 
     func appendUInt32(_ value: UInt32) {
       var v = value.littleEndian
-      data.append(Data(bytes: &v, count: 4))
+      data.append(Foundation.Data(bytes: &v, count: 4))
     }
     func appendUInt16(_ value: UInt16) {
       var v = value.littleEndian
-      data.append(Data(bytes: &v, count: 2))
+      data.append(Foundation.Data(bytes: &v, count: 2))
     }
 
     data.append("RIFF".data(using: .ascii)!)
