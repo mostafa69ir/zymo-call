@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +33,9 @@ class _CallScreenState extends State<CallScreen> {
   CallConnectionState _connectionState = CallConnectionState.initializing;
   String? _errorMessage;
   bool _isCleaningUp = false;
+  bool _isEnding = false;
+  bool _wasConnected = false;
+  Timer? _disconnectCloseTimer;
 
   // Draggable local PiP position
   Offset? _pipOffset;
@@ -77,6 +82,17 @@ class _CallScreenState extends State<CallScreen> {
 
     _webrtc.onConnectionStateChanged = (state) {
       if (!mounted) return;
+      if (state == CallConnectionState.connected) {
+        _wasConnected = true;
+        _disconnectCloseTimer?.cancel();
+      } else if (state == CallConnectionState.peerDisconnected && _wasConnected) {
+        _disconnectCloseTimer?.cancel();
+        _disconnectCloseTimer = Timer(const Duration(seconds: 2), () {
+          if (mounted) {
+            _endCall(peerEnded: true);
+          }
+        });
+      }
       setState(() => _connectionState = state);
     };
 
@@ -145,9 +161,7 @@ class _CallScreenState extends State<CallScreen> {
     };
 
     _signaling.onPeerDisconnected = (_) async {
-      await _webrtc.resetPeerConnection();
-      if (!mounted) return;
-      setState(() => _connectionState = CallConnectionState.peerDisconnected);
+      await _endCall(peerEnded: true);
     };
 
     _signaling.onRoomError = (message) {
@@ -207,6 +221,7 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _cleanupResources() async {
     if (_isCleaningUp) return;
     _isCleaningUp = true;
+    _disconnectCloseTimer?.cancel();
 
     // Leave only the WebRTC room while keeping the user's Personal ID socket connected
     RingtoneService.stop();
@@ -217,10 +232,26 @@ class _CallScreenState extends State<CallScreen> {
     await _webrtc.dispose();
   }
 
-  Future<void> _endCall() async {
+  Future<void> _endCall({bool peerEnded = false}) async {
+    if (_isEnding) return;
+    _isEnding = true;
+    _disconnectCloseTimer?.cancel();
+
     await _cleanupResources();
     if (mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
+      if (peerEnded) {
+        messenger
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Call ended.'),
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 2),
+            ),
+          );
+      }
     }
   }
 
