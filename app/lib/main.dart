@@ -1,10 +1,20 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/setup_id_screen.dart';
+import 'services/push_callkit_service.dart';
+import 'services/signaling_service.dart';
+import 'services/user_identity_service.dart';
 
-void main() {
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    await PushCallKitService.instance.initialize();
+  }
   runApp(const ZymoCallApp());
 }
 
@@ -17,6 +27,8 @@ class ZymoCallApp extends StatefulWidget {
 
 class _ZymoCallAppState extends State<ZymoCallApp> {
   ThemeMode _themeMode = ThemeMode.system;
+  String? _personalId;
+  bool _loadingIdentity = true;
 
   String? get _initialRoomId {
     if (!kIsWeb) return null;
@@ -26,13 +38,74 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     return digitsOnly.length == 6 ? digitsOnly : null;
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _bootstrap();
+  }
+
+  Future<void> _bootstrap() async {
+    final savedId = await UserIdentityService.getPersonalId();
+    if (!mounted) return;
+
+    setState(() {
+      _personalId = savedId;
+      _loadingIdentity = false;
+    });
+
+    if (!kIsWeb) {
+      _wireGlobalCallKitHandlers();
+
+      // If the user tapped Accept on CallKit while the app was terminated, join immediately
+      final pendingCall = await PushCallKitService.instance.checkPendingAcceptedCall();
+      if (pendingCall != null && savedId != null) {
+        _acceptAndJoinCall(pendingCall, savedId);
+      }
+    }
+  }
+
+  void _wireGlobalCallKitHandlers() {
+    PushCallKitService.instance.onCallAccepted = (payload) {
+      final myId = _personalId ?? SignalingService.instance.registeredPersonalId;
+      if (myId != null) {
+        _acceptAndJoinCall(payload, myId);
+      }
+    };
+
+    PushCallKitService.instance.onCallDeclined = (payload) {
+      final myId = _personalId ?? SignalingService.instance.registeredPersonalId ?? '';
+      SignalingService.instance.rejectCall(
+        callerId: payload.callerId,
+        targetId: myId,
+        roomId: payload.roomId,
+        callUuid: payload.callUuid,
+      );
+    };
+  }
+
+  void _acceptAndJoinCall(IncomingCallPayload payload, String myPersonalId) {
+    SignalingService.instance.acceptCall(
+      callerId: payload.callerId,
+      targetId: myPersonalId,
+      roomId: payload.roomId,
+      callUuid: payload.callUuid,
+    );
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      rootNavigatorKey.currentState?.push(
+        MaterialPageRoute(
+          builder: (_) => CallScreen(
+            roomId: payload.roomId,
+            peerPersonalId: payload.callerId,
+          ),
+        ),
+      );
+    });
+  }
+
   void _toggleThemeMode() {
     setState(() {
-      if (_themeMode == ThemeMode.dark) {
-        _themeMode = ThemeMode.light;
-      } else {
-        _themeMode = ThemeMode.dark;
-      }
+      _themeMode = _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
     });
   }
 
@@ -40,7 +113,28 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
   Widget build(BuildContext context) {
     const seedColor = Color(0xFF4F46E5);
 
+    Widget homeWidget;
+    if (_loadingIdentity) {
+      homeWidget = const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    } else if (_personalId == null) {
+      homeWidget = SetupIdScreen(
+        onPersonalIdSaved: (newId) {
+          setState(() => _personalId = newId);
+        },
+      );
+    } else {
+      homeWidget = HomeScreen(
+        personalId: _personalId!,
+        initialRoomId: _initialRoomId,
+        themeMode: _themeMode,
+        onToggleTheme: _toggleThemeMode,
+      );
+    }
+
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       title: 'Zymo Call',
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
@@ -70,11 +164,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
           ),
         ),
       ),
-      home: HomeScreen(
-        initialRoomId: _initialRoomId,
-        themeMode: _themeMode,
-        onToggleTheme: _toggleThemeMode,
-      ),
+      home: homeWidget,
     );
   }
 }

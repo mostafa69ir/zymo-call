@@ -3,18 +3,23 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
-import '../config/webrtc_config.dart';
+import '../services/push_callkit_service.dart';
+import '../services/signaling_service.dart';
+import '../services/user_identity_service.dart';
 import 'call_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
+    required this.personalId,
     this.initialRoomId,
     required this.themeMode,
     required this.onToggleTheme,
   });
 
+  final String personalId;
   final String? initialRoomId;
   final ThemeMode themeMode;
   final VoidCallback onToggleTheme;
@@ -24,151 +29,314 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final TextEditingController _roomController = TextEditingController();
-  final _random = Random.secure();
+  final TextEditingController _targetIdController = TextEditingController();
+  final SignalingService _signaling = SignalingService.instance;
+  final PushCallKitService _pushCallKit = PushCallKitService.instance;
+  final Random _random = Random.secure();
+  final Uuid _uuid = const Uuid();
+
+  bool _isRegistered = false;
   String? _validationError;
+
+  // Track active outgoing ringing call
+  String? _outgoingTargetId;
+  String? _outgoingRoomId;
+  String? _outgoingCallUuid;
+  bool _isOutgoingDialogOpen = false;
+
+  // Track active incoming Web dialog (mobile uses native CallKit UI)
+  String? _incomingWebCallUuid;
+  bool _isIncomingWebDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialRoomId != null) {
-      _roomController.text = widget.initialRoomId!;
+    _setupSignalingAndPush();
+  }
+
+  void _setupSignalingAndPush() {
+    _signaling.onConnected = () {
+      if (mounted) setState(() {});
+    };
+
+    _signaling.onDisconnected = () {
+      if (mounted) setState(() => _isRegistered = false);
+    };
+
+    _signaling.onUserRegistered = (_) {
+      if (mounted) setState(() => _isRegistered = true);
+    };
+
+    _signaling.onIncomingCall = (data) {
+      final callerId = data['callerId']?.toString() ?? 'Unknown';
+      final roomId = data['roomId']?.toString() ?? '';
+      final callUuid = data['callUuid']?.toString() ?? _uuid.v4();
+      if (roomId.isEmpty) return;
+
+      if (!kIsWeb) {
+        PushCallKitService.showNativeIncomingCall(
+          callUuid: callUuid,
+          callerId: callerId,
+          roomId: roomId,
+        );
+      } else {
+        _showWebIncomingCallDialog(
+          callerId: callerId,
+          roomId: roomId,
+          callUuid: callUuid,
+        );
+      }
+    };
+
+    _signaling.onCallAccepted = (data) {
+      final roomId = data['roomId']?.toString() ?? _outgoingRoomId;
+      final targetId = data['targetId']?.toString() ?? _outgoingTargetId;
+      _dismissOutgoingDialog();
+      if (roomId != null && roomId.isNotEmpty && mounted) {
+        _enterCallRoom(roomId, peerPersonalId: targetId);
+      }
+    };
+
+    _signaling.onCallRejected = (data) {
+      final targetId = data['targetId']?.toString() ?? _outgoingTargetId ?? 'User';
+      _dismissOutgoingDialog();
+      _showSnackBar('ID $targetId declined the call.');
+    };
+
+    _signaling.onCallCancelled = (data) {
+      final callUuid = data['callUuid']?.toString() ?? '';
+      if (!kIsWeb && callUuid.isNotEmpty) {
+        _pushCallKit.endCall(callUuid);
+      } else if (_isIncomingWebDialogOpen &&
+          (callUuid.isEmpty || callUuid == _incomingWebCallUuid)) {
+        _dismissIncomingWebDialog();
+        _showSnackBar('Caller cancelled the call.');
+      }
+    };
+
+    _signaling.onCallError = (message) {
+      _dismissOutgoingDialog();
+      _showSnackBar(message);
+    };
+
+    if (!kIsWeb) {
+      _pushCallKit.onTokensUpdated = (fcmToken, apnsVoipToken) {
+        _registerWithServer(fcmToken: fcmToken, apnsVoipToken: apnsVoipToken);
+      };
     }
+
+    _registerWithServer(
+      fcmToken: _pushCallKit.fcmToken,
+      apnsVoipToken: _pushCallKit.apnsVoipToken,
+    );
+  }
+
+  void _registerWithServer({String? fcmToken, String? apnsVoipToken}) {
+    _signaling.registerUser(
+      personalId: widget.personalId,
+      fcmToken: fcmToken,
+      apnsVoipToken: apnsVoipToken,
+      platform: _pushCallKit.platformName,
+    );
   }
 
   @override
   void dispose() {
-    _roomController.dispose();
+    _targetIdController.dispose();
     super.dispose();
   }
 
-  String _generateSixDigitRoomId() {
-    final number = 100000 + _random.nextInt(900000);
-    return number.toString();
-  }
-
-  Future<void> _copyToClipboard(String text, String label) async {
-    await Clipboard.setData(ClipboardData(text: text));
+  void _showSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('$label copied to clipboard'),
+          content: Text(message),
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
+          duration: const Duration(seconds: 3),
         ),
       );
   }
 
-  Future<void> _handleCreateRoom() async {
-    final roomId = _generateSixDigitRoomId();
-    final shareLink = WebRtcConfig.shareableRoomUrl(roomId);
+  Future<void> _copyPersonalId() async {
+    await Clipboard.setData(ClipboardData(text: widget.personalId));
+    _showSnackBar('Your Personal ID (${widget.personalId}) copied to clipboard');
+  }
 
-    final shouldEnter = await showDialog<bool>(
+  void _handleStartCall() {
+    final targetId = _targetIdController.text.trim();
+    if (!UserIdentityService.isValidPersonalId(targetId)) {
+      setState(() {
+        _validationError = 'Enter a valid 4 to 6 digit Recipient Personal ID.';
+      });
+      return;
+    }
+    if (targetId == widget.personalId) {
+      setState(() {
+        _validationError = 'You cannot call your own Personal ID.';
+      });
+      return;
+    }
+
+    setState(() => _validationError = null);
+
+    final roomId = (100000 + _random.nextInt(900000)).toString();
+    final callUuid = _uuid.v4();
+
+    _outgoingTargetId = targetId;
+    _outgoingRoomId = roomId;
+    _outgoingCallUuid = callUuid;
+
+    _signaling.callUser(
+      callerId: widget.personalId,
+      targetId: targetId,
+      roomId: roomId,
+      callUuid: callUuid,
+    );
+
+    _showOutgoingRingingDialog(targetId, roomId, callUuid);
+  }
+
+  void _showOutgoingRingingDialog(String targetId, String roomId, String callUuid) {
+    _isOutgoingDialogOpen = true;
+    showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (dialogContext) {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          icon: Icon(Icons.video_call_rounded, size: 36, color: colorScheme.primary),
-          title: const Text('Room Ready'),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 380),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Share this 6-digit Room ID or web link with the person you want to call:',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                  decoration: BoxDecoration(
-                    color: colorScheme.primaryContainer.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    children: [
-                      SelectableText(
-                        roomId,
-                        style: Theme.of(dialogContext).textTheme.headlineMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 6,
-                              color: colorScheme.onPrimaryContainer,
-                            ),
-                      ),
-                      const SizedBox(height: 6),
-                      SelectableText(
-                        shareLink,
-                        style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _copyToClipboard(roomId, 'Room ID'),
-                        icon: const Icon(Icons.copy_rounded, size: 18),
-                        label: const Text('Copy ID'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _copyToClipboard(shareLink, 'Share link'),
-                        icon: const Icon(Icons.link_rounded, size: 18),
-                        label: const Text('Copy Link'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+          icon: Icon(Icons.ring_volume_rounded, size: 40, color: colorScheme.primary),
+          title: Text('Calling ID $targetId'),
+          content: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(height: 8),
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text(
+                'Ringing recipient device...',
+                textAlign: TextAlign.center,
+              ),
+            ],
           ),
+          actionsAlignment: MainAxisAlignment.center,
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
-            ),
             FilledButton.icon(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              icon: const Icon(Icons.videocam_rounded),
-              label: const Text('Enter Call Room'),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                _signaling.cancelCall(
+                  callerId: widget.personalId,
+                  targetId: targetId,
+                  roomId: roomId,
+                  callUuid: callUuid,
+                );
+                _dismissOutgoingDialog();
+              },
+              icon: const Icon(Icons.call_end_rounded),
+              label: const Text('Cancel Call'),
             ),
           ],
         );
       },
-    );
+    ).then((_) {
+      _isOutgoingDialogOpen = false;
+    });
+  }
 
-    if (shouldEnter == true && mounted) {
-      _enterCallRoom(roomId);
+  void _dismissOutgoingDialog() {
+    if (_isOutgoingDialogOpen && mounted) {
+      _isOutgoingDialogOpen = false;
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    _outgoingTargetId = null;
+    _outgoingRoomId = null;
+    _outgoingCallUuid = null;
+  }
+
+  void _showWebIncomingCallDialog({
+    required String callerId,
+    required String roomId,
+    required String callUuid,
+  }) {
+    if (_isIncomingWebDialogOpen || !mounted) return;
+    _isIncomingWebDialogOpen = true;
+    _incomingWebCallUuid = callUuid;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          icon: Icon(Icons.video_call_rounded, size: 42, color: colorScheme.primary),
+          title: const Text('Incoming Video Call'),
+          content: Text(
+            'Personal ID $callerId is calling you.',
+            textAlign: TextAlign.center,
+            style: Theme.of(dialogContext).textTheme.titleMedium,
+          ),
+          actionsAlignment: MainAxisAlignment.spaceEvenly,
+          actions: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.redAccent),
+              onPressed: () {
+                _signaling.rejectCall(
+                  callerId: callerId,
+                  targetId: widget.personalId,
+                  roomId: roomId,
+                  callUuid: callUuid,
+                );
+                _dismissIncomingWebDialog();
+              },
+              icon: const Icon(Icons.call_end_rounded),
+              label: const Text('Decline'),
+            ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.green,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                _dismissIncomingWebDialog();
+                _signaling.acceptCall(
+                  callerId: callerId,
+                  targetId: widget.personalId,
+                  roomId: roomId,
+                  callUuid: callUuid,
+                );
+                _enterCallRoom(roomId, peerPersonalId: callerId);
+              },
+              icon: const Icon(Icons.videocam_rounded),
+              label: const Text('Accept'),
+            ),
+          ],
+        );
+      },
+    ).then((_) {
+      _isIncomingWebDialogOpen = false;
+      _incomingWebCallUuid = null;
+    });
+  }
+
+  void _dismissIncomingWebDialog() {
+    if (_isIncomingWebDialogOpen && mounted) {
+      _isIncomingWebDialogOpen = false;
+      _incomingWebCallUuid = null;
+      Navigator.of(context, rootNavigator: true).pop();
     }
   }
 
-  void _handleJoinRoom() {
-    final roomId = _roomController.text.trim();
-    if (!RegExp(r'^\d{6}$').hasMatch(roomId)) {
-      setState(() {
-        _validationError = 'Please enter a valid 6-digit Room ID.';
-      });
-      return;
-    }
-    setState(() => _validationError = null);
-    _enterCallRoom(roomId);
-  }
-
-  void _enterCallRoom(String roomId) {
+  void _enterCallRoom(String roomId, {String? peerPersonalId}) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => CallScreen(roomId: roomId),
+        builder: (_) => CallScreen(
+          roomId: roomId,
+          peerPersonalId: peerPersonalId,
+        ),
       ),
     );
   }
@@ -190,6 +358,21 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Chip(
+              avatar: Icon(
+                Icons.circle,
+                size: 10,
+                color: _isRegistered ? Colors.green : Colors.amber,
+              ),
+              label: Text(
+                _isRegistered ? 'Online' : 'Connecting...',
+                style: theme.textTheme.labelSmall,
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
           IconButton(
             tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
             onPressed: widget.onToggleTheme,
@@ -203,74 +386,77 @@ class _HomeScreenState extends State<HomeScreen> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
+              constraints: const BoxConstraints(maxWidth: 860),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final isWide = constraints.maxWidth >= 720;
 
-                  final headerSection = Column(
-                    crossAxisAlignment:
-                        isWide ? CrossAxisAlignment.start : CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: colorScheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          'Peer-to-Peer • iOS • Android • Web',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colorScheme.onSecondaryContainer,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Instant 1-on-1 Video Calls',
-                        textAlign: isWide ? TextAlign.left : TextAlign.center,
-                        style: theme.textTheme.headlineLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        'Create a private 6-digit room or join with an invite link from any phone or browser at call.zymoweb.com.',
-                        textAlign: isWide ? TextAlign.left : TextAlign.center,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (kIsWeb && widget.initialRoomId != null) ...[
-                        const SizedBox(height: 16),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: colorScheme.primaryContainer.withValues(alpha: 0.6),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                  final personalIdCard = Card(
+                    elevation: 0,
+                    color: colorScheme.primaryContainer.withValues(alpha: 0.45),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
                             children: [
-                              Icon(Icons.link_rounded, size: 18, color: colorScheme.primary),
+                              Icon(Icons.badge_rounded, color: colorScheme.primary),
                               const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  'Room ${widget.initialRoomId} pre-filled from link. Tap Join to connect.',
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: colorScheme.onPrimaryContainer,
-                                  ),
+                              Text(
+                                'Your Personal ID',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                      ],
-                    ],
+                          const SizedBox(height: 16),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              SelectableText(
+                                widget.personalId,
+                                style: theme.textTheme.displaySmall?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 6,
+                                  color: colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: _copyPersonalId,
+                                icon: const Icon(Icons.copy_rounded, size: 18),
+                                label: const Text('Copy'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            kIsWeb
+                                ? 'Keep this tab open to receive direct calls from mobile or web.'
+                                : 'Share this permanent ID. Incoming calls will ring your phone even when the app is closed.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          if (kIsWeb && widget.initialRoomId != null) ...[
+                            const SizedBox(height: 16),
+                            OutlinedButton.icon(
+                              onPressed: () => _enterCallRoom(widget.initialRoomId!),
+                              icon: const Icon(Icons.link_rounded),
+                              label: Text('Join Invite Room ${widget.initialRoomId}'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   );
 
-                  final actionCard = Card(
+                  final callCard = Card(
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(24),
@@ -282,46 +468,21 @@ class _HomeScreenState extends State<HomeScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
-                            'Start a New Call',
+                            'Make a Direct Call',
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          FilledButton.icon(
-                            onPressed: _handleCreateRoom,
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Enter the recipient\'s 4 to 6 digit Personal ID to ring their device.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
                             ),
-                            icon: const Icon(Icons.add_call),
-                            label: const Text(
-                              'Create Room',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-                          Row(
-                            children: [
-                              const Expanded(child: Divider()),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 12),
-                                child: Text(
-                                  'OR JOIN EXISTING',
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                    letterSpacing: 1.1,
-                                  ),
-                                ),
-                              ),
-                              const Expanded(child: Divider()),
-                            ],
                           ),
                           const SizedBox(height: 20),
                           TextField(
-                            controller: _roomController,
+                            controller: _targetIdController,
                             keyboardType: TextInputType.number,
                             textInputAction: TextInputAction.done,
                             maxLength: 6,
@@ -331,27 +492,27 @@ class _HomeScreenState extends State<HomeScreen> {
                                 setState(() => _validationError = null);
                               }
                             },
-                            onSubmitted: (_) => _handleJoinRoom(),
+                            onSubmitted: (_) => _handleStartCall(),
                             decoration: InputDecoration(
-                              labelText: '6-Digit Room ID',
-                              hintText: 'e.g. 123456',
+                              labelText: 'Recipient Personal ID',
+                              hintText: 'e.g. 482910',
                               prefixIcon: const Icon(Icons.dialpad_rounded),
                               counterText: '',
                               errorText: _validationError,
                             ),
                           ),
-                          const SizedBox(height: 14),
-                          FilledButton.tonalIcon(
-                            onPressed: _handleJoinRoom,
+                          const SizedBox(height: 16),
+                          FilledButton.icon(
+                            onPressed: _handleStartCall,
                             style: FilledButton.styleFrom(
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            icon: const Icon(Icons.login_rounded),
+                            icon: const Icon(Icons.videocam_rounded),
                             label: const Text(
-                              'Join Room',
+                              'Call',
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                             ),
                           ),
@@ -362,11 +523,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   if (isWide) {
                     return Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(flex: 5, child: headerSection),
-                        const SizedBox(width: 40),
-                        Expanded(flex: 5, child: actionCard),
+                        Expanded(flex: 5, child: personalIdCard),
+                        const SizedBox(width: 28),
+                        Expanded(flex: 5, child: callCard),
                       ],
                     );
                   }
@@ -374,9 +535,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      headerSection,
-                      const SizedBox(height: 28),
-                      actionCard,
+                      personalIdCard,
+                      const SizedBox(height: 20),
+                      callCard,
                     ],
                   );
                 },

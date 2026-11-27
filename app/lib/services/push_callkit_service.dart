@@ -1,0 +1,308 @@
+import 'dart:async';
+
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_callkit_incoming/entities/android_params.dart';
+import 'package:flutter_callkit_incoming/entities/call_event.dart';
+import 'package:flutter_callkit_incoming/entities/call_kit_params.dart';
+import 'package:flutter_callkit_incoming/entities/ios_params.dart';
+import 'package:flutter_callkit_incoming/entities/notification_params.dart';
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import 'package:uuid/uuid.dart';
+
+class IncomingCallPayload {
+  const IncomingCallPayload({
+    required this.callUuid,
+    required this.callerId,
+    required this.roomId,
+  });
+
+  final String callUuid;
+  final String callerId;
+  final String roomId;
+}
+
+/// Top-level background FCM handler for Android/iOS when the app is
+/// backgrounded or terminated. Triggers native full-screen CallKit UI.
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  if (kIsWeb) return;
+
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
+  } catch (e) {
+    debugPrint('[Push/BG] Firebase init skipped: $e');
+  }
+
+  final data = message.data;
+  final type = data['type']?.toString() ?? '';
+  final callUuid = data['callUuid']?.toString() ?? const Uuid().v4();
+  final callerId = data['callerId']?.toString() ?? 'Unknown';
+  final roomId = data['roomId']?.toString() ?? '';
+
+  if (type == 'incoming_call' && roomId.isNotEmpty) {
+    await PushCallKitService.showNativeIncomingCall(
+      callUuid: callUuid,
+      callerId: callerId,
+      roomId: roomId,
+    );
+  } else if (type == 'call_cancelled' && callUuid.isNotEmpty) {
+    await FlutterCallkitIncoming.endCall(callUuid);
+  }
+}
+
+/// Manages FCM (Android), APNs VoIP PushKit (iOS), and native CallKit UI.
+/// Completely no-ops on Flutter Web (`kIsWeb`) so web builds stay clean.
+class PushCallKitService {
+  PushCallKitService._();
+
+  static final PushCallKitService instance = PushCallKitService._();
+
+  String? _fcmToken;
+  String? _apnsVoipToken;
+  bool _initialized = false;
+
+  StreamSubscription<String>? _tokenRefreshSub;
+  StreamSubscription<RemoteMessage>? _foregroundMsgSub;
+  StreamSubscription<CallEvent?>? _callkitEventSub;
+
+  void Function(String? fcmToken, String? apnsVoipToken)? onTokensUpdated;
+  void Function(IncomingCallPayload payload)? onCallAccepted;
+  void Function(IncomingCallPayload payload)? onCallDeclined;
+
+  String? get fcmToken => _fcmToken;
+  String? get apnsVoipToken => _apnsVoipToken;
+
+  String get platformName {
+    if (kIsWeb) return 'web';
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android => 'android',
+      TargetPlatform.iOS => 'ios',
+      TargetPlatform.macOS => 'macos',
+      TargetPlatform.windows => 'windows',
+      TargetPlatform.linux => 'linux',
+      TargetPlatform.fuchsia => 'fuchsia',
+    };
+  }
+
+  Future<void> initialize() async {
+    if (_initialized || kIsWeb) return;
+    _initialized = true;
+
+    _listenToCallKitEvents();
+    await _initFirebaseMessaging();
+    await _fetchIosVoipToken();
+  }
+
+  Future<void> _initFirebaseMessaging() async {
+    try {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp();
+      }
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+
+      final messaging = FirebaseMessaging.instance;
+      await messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+
+      _fcmToken = await messaging.getToken();
+      debugPrint('[Push/FCM] Token acquired: ${_fcmToken != null}');
+      onTokensUpdated?.call(_fcmToken, _apnsVoipToken);
+
+      _tokenRefreshSub = messaging.onTokenRefresh.listen((newToken) {
+        _fcmToken = newToken;
+        onTokensUpdated?.call(_fcmToken, _apnsVoipToken);
+      });
+
+      _foregroundMsgSub = FirebaseMessaging.onMessage.listen((message) {
+        final data = message.data;
+        final type = data['type']?.toString() ?? '';
+        final callUuid = data['callUuid']?.toString() ?? const Uuid().v4();
+        final callerId = data['callerId']?.toString() ?? 'Unknown';
+        final roomId = data['roomId']?.toString() ?? '';
+
+        if (type == 'incoming_call' && roomId.isNotEmpty) {
+          showNativeIncomingCall(
+            callUuid: callUuid,
+            callerId: callerId,
+            roomId: roomId,
+          );
+        } else if (type == 'call_cancelled' && callUuid.isNotEmpty) {
+          endCall(callUuid);
+        }
+      });
+    } catch (e) {
+      // Graceful fallback when google-services.json / GoogleService-Info.plist is not yet configured
+      debugPrint('[Push/FCM] Firebase not configured yet (app will still work via Socket.io): $e');
+    }
+  }
+
+  Future<void> _fetchIosVoipToken() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    try {
+      final token = await FlutterCallkitIncoming.getDevicePushTokenVoIP();
+      if (token != null && token.toString().isNotEmpty) {
+        _apnsVoipToken = token.toString();
+        debugPrint('[Push/APNs] VoIP token acquired.');
+        onTokensUpdated?.call(_fcmToken, _apnsVoipToken);
+      }
+    } catch (e) {
+      debugPrint('[Push/APNs] Could not fetch VoIP token: $e');
+    }
+  }
+
+  void _listenToCallKitEvents() {
+    if (kIsWeb) return;
+
+    _callkitEventSub = FlutterCallkitIncoming.onEvent.listen((CallEvent? event) {
+      if (event == null) return;
+
+      final body = event.body is Map ? Map<String, dynamic>.from(event.body as Map) : <String, dynamic>{};
+      final extra = body['extra'] is Map ? Map<String, dynamic>.from(body['extra'] as Map) : <String, dynamic>{};
+
+      final callUuid = body['id']?.toString() ?? extra['callUuid']?.toString() ?? '';
+      final callerId = extra['callerId']?.toString() ?? body['handle']?.toString() ?? '';
+      final roomId = extra['roomId']?.toString() ?? '';
+
+      final payload = IncomingCallPayload(
+        callUuid: callUuid,
+        callerId: callerId,
+        roomId: roomId,
+      );
+
+      switch (event.event) {
+        case Event.actionCallAccept:
+          if (roomId.isNotEmpty) {
+            onCallAccepted?.call(payload);
+          }
+        case Event.actionCallDecline:
+        case Event.actionCallTimeout:
+          if (roomId.isNotEmpty) {
+            onCallDeclined?.call(payload);
+          }
+        case Event.actionDidUpdateDevicePushTokenVoip:
+          final voipToken = body['deviceTokenVoIP']?.toString();
+          if (voipToken != null && voipToken.isNotEmpty) {
+            _apnsVoipToken = voipToken;
+            onTokensUpdated?.call(_fcmToken, _apnsVoipToken);
+          }
+        default:
+          break;
+      }
+    });
+  }
+
+  /// Checks if the app was launched from a terminated state by tapping Accept on CallKit.
+  Future<IncomingCallPayload?> checkPendingAcceptedCall() async {
+    if (kIsWeb) return null;
+    try {
+      final calls = await FlutterCallkitIncoming.activeCalls();
+      if (calls is List && calls.isNotEmpty) {
+        final first = Map<String, dynamic>.from(calls.first as Map);
+        final extra = first['extra'] is Map
+            ? Map<String, dynamic>.from(first['extra'] as Map)
+            : <String, dynamic>{};
+        final roomId = extra['roomId']?.toString() ?? '';
+        final callerId = extra['callerId']?.toString() ?? first['handle']?.toString() ?? '';
+        final callUuid = first['id']?.toString() ?? '';
+        if (roomId.isNotEmpty) {
+          return IncomingCallPayload(
+            callUuid: callUuid,
+            callerId: callerId,
+            roomId: roomId,
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('[CallKit] Error checking active calls: $e');
+    }
+    return null;
+  }
+
+  /// Displays native full-screen incoming call ring UI on Android and iOS CallKit.
+  static Future<void> showNativeIncomingCall({
+    required String callUuid,
+    required String callerId,
+    required String roomId,
+  }) async {
+    if (kIsWeb) return;
+
+    final params = CallKitParams(
+      id: callUuid,
+      nameCaller: 'ID $callerId',
+      appName: 'Zymo Call',
+      handle: callerId,
+      type: 1, // 1 = Video call
+      duration: 30000,
+      textAccept: 'Accept',
+      textDecline: 'Decline',
+      missedCallNotification: const NotificationParams(
+        showNotification: true,
+        isShowCallback: false,
+        subtitle: 'Missed video call',
+      ),
+      extra: <String, dynamic>{
+        'callUuid': callUuid,
+        'callerId': callerId,
+        'roomId': roomId,
+      },
+      android: const AndroidParams(
+        isCustomNotification: true,
+        isShowLogo: false,
+        ringtonePath: 'system_ringtone_default',
+        backgroundColor: '#0F172A',
+        actionColor: '#4F46E5',
+        textColor: '#FFFFFF',
+        incomingCallNotificationChannelName: 'Incoming Calls',
+        missedCallNotificationChannelName: 'Missed Calls',
+        isShowFullLockedScreen: true,
+      ),
+      ios: const IOSParams(
+        iconName: 'AppIcon',
+        handleType: 'generic',
+        supportsVideo: true,
+        maximumCallGroups: 1,
+        maximumCallsPerCallGroup: 1,
+        audioSessionMode: 'videoChat',
+        audioSessionActive: true,
+        supportsDTMF: false,
+        supportsHolding: false,
+        supportsGrouping: false,
+        supportsUngrouping: false,
+        ringtonePath: 'system_ringtone_default',
+      ),
+    );
+
+    await FlutterCallkitIncoming.showCallkitIncoming(params);
+  }
+
+  Future<void> endCall(String callUuid) async {
+    if (kIsWeb || callUuid.isEmpty) return;
+    try {
+      await FlutterCallkitIncoming.endCall(callUuid);
+    } catch (e) {
+      debugPrint('[CallKit] endCall error: $e');
+    }
+  }
+
+  Future<void> endAllCalls() async {
+    if (kIsWeb) return;
+    try {
+      await FlutterCallkitIncoming.endAllCalls();
+    } catch (e) {
+      debugPrint('[CallKit] endAllCalls error: $e');
+    }
+  }
+
+  void dispose() {
+    _tokenRefreshSub?.cancel();
+    _foregroundMsgSub?.cancel();
+    _callkitEventSub?.cancel();
+  }
+}

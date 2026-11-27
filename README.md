@@ -126,6 +126,29 @@ Then open `app/ios/Runner.xcworkspace` in **Xcode** to configure signing (Team &
 
 ---
 
+## Push Notifications Setup (FCM for Android & APNs PushKit for iOS)
+
+The server runs safely **without** push keys (logging a warning and delivering calls via Socket.io when devices are online). To enable background/terminated wake-up ringing:
+
+### 1. Backend Credentials (cPanel `/call.zymoweb.com`)
+- **Android (FCM):**
+  - Download your Firebase Admin SDK service account JSON from Firebase Console → Project Settings → Service Accounts.
+  - Upload it to `/call.zymoweb.com/firebase-service-account.json` (or set the `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_SERVICE_ACCOUNT_PATH` environment variable in cPanel Node.js App).
+- **iOS (Apple PushKit / APNs VoIP):**
+  - Generate an APNs Auth Key (`.p8`) in Apple Developer Portal → Certificates, Identifiers & Profiles → Keys.
+  - Upload it to `/call.zymoweb.com/apns-key.p8` and set these environment variables in cPanel Node.js App:
+    - `APNS_KEY_ID` (10-char Key ID)
+    - `APNS_TEAM_ID` (Apple Developer Team ID)
+    - `APNS_BUNDLE_ID` (e.g. `com.example.zymo_call` — server automatically appends `.voip`)
+    - `APNS_PRODUCTION` (`true` for App Store / TestFlight, `false` for Xcode sandbox)
+
+### 2. Flutter Mobile Config Files
+- **Android:** Place `google-services.json` in `app/android/app/google-services.json` and apply the Google Services Gradle plugin.
+- **iOS:** Place `GoogleService-Info.plist` in `app/ios/Runner/GoogleService-Info.plist` and enable **Push Notifications** + **Background Modes (Voice over IP, Remote notifications)** in Xcode Signing & Capabilities.
+- **Web:** No Firebase/CallKit config required — all native push and CallKit plugins are cleanly skipped via `kIsWeb`.
+
+---
+
 ## Local Development & Testing
 
 ```bash

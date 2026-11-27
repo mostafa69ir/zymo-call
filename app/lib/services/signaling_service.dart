@@ -13,18 +13,38 @@ typedef RoomEventCallback = void Function(String roomId);
 typedef PeerEventCallback = void Function(String peerId);
 typedef SignalPayloadCallback = void Function(Map<String, dynamic> payload);
 
-/// Handles Socket.io signaling communication with https://call.zymoweb.com.
+/// Singleton Socket.io signaling client for https://call.zymoweb.com.
 ///
-/// Explicitly enables both `websocket` and `polling` transports for reliable
-/// operation behind cPanel's Phusion Passenger reverse proxy.
+/// Manages BOTH:
+/// 1. Persistent Personal ID registration & direct call invitations
+/// 2. Active 1-on-1 WebRTC room signaling (offer, answer, ICE candidates)
 class SignalingService {
+  SignalingService._();
+
+  static final SignalingService instance = SignalingService._();
+
   io.Socket? _socket;
   String? _currentRoomId;
-  bool _isDisposed = false;
 
+  // Cached registration payload for automatic re-registration on reconnect
+  String? _registeredPersonalId;
+  String? _fcmToken;
+  String? _apnsVoipToken;
+  String _platform = 'unknown';
+
+  // Connection & Personal ID call callbacks (owned by Home/App shell)
   VoidCallback? onConnected;
   VoidCallback? onDisconnected;
-  void Function(String message)? onError;
+  void Function(String personalId)? onUserRegistered;
+  SignalPayloadCallback? onIncomingCall;
+  SignalPayloadCallback? onCallRinging;
+  SignalPayloadCallback? onCallAccepted;
+  SignalPayloadCallback? onCallRejected;
+  SignalPayloadCallback? onCallCancelled;
+  void Function(String message)? onCallError;
+
+  // Active WebRTC room callbacks (owned by CallScreen)
+  void Function(String message)? onRoomError;
   RoomJoinedCallback? onRoomJoined;
   RoomEventCallback? onRoomFull;
   PeerEventCallback? onPeerJoined;
@@ -35,10 +55,9 @@ class SignalingService {
 
   bool get isConnected => _socket?.connected ?? false;
   String? get currentRoomId => _currentRoomId;
+  String? get registeredPersonalId => _registeredPersonalId;
 
   void connect() {
-    if (_isDisposed) return;
-
     if (_socket != null) {
       if (!_socket!.connected) {
         _socket!.connect();
@@ -50,36 +69,78 @@ class SignalingService {
         .setTransports(['websocket', 'polling'])
         .disableAutoConnect()
         .enableReconnection()
-        .setReconnectionAttempts(10)
-        .setReconnectionDelay(1000)
+        .setReconnectionAttempts(999)
+        .setReconnectionDelay(1500)
         .setTimeout(20000)
         .build();
 
     _socket = io.io(WebRtcConfig.signalingServerUrl, options);
 
     _socket!.onConnect((_) {
-      if (_isDisposed) return;
       debugPrint('[Signaling] Connected (${_socket?.id})');
       onConnected?.call();
+      if (_registeredPersonalId != null) {
+        _emitRegisterUser();
+      }
       if (_currentRoomId != null) {
         _socket!.emit('join-room', {'roomId': _currentRoomId});
       }
     });
 
     _socket!.onDisconnect((reason) {
-      if (_isDisposed) return;
       debugPrint('[Signaling] Disconnected: $reason');
       onDisconnected?.call();
     });
 
     _socket!.onConnectError((error) {
-      if (_isDisposed) return;
       debugPrint('[Signaling] Connect error: $error');
-      onError?.call('Unable to connect to signaling server.');
     });
 
+    // --- Personal ID & Direct Call events ---
+    _socket!.on('user-registered', (data) {
+      if (data is Map && data['personalId'] != null) {
+        onUserRegistered?.call(data['personalId'].toString());
+      }
+    });
+
+    _socket!.on('incoming-call', (data) {
+      if (data is Map) {
+        onIncomingCall?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('call-ringing', (data) {
+      if (data is Map) {
+        onCallRinging?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('call-accepted', (data) {
+      if (data is Map) {
+        onCallAccepted?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('call-rejected', (data) {
+      if (data is Map) {
+        onCallRejected?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('call-cancelled', (data) {
+      if (data is Map) {
+        onCallCancelled?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
+    _socket!.on('call-error', (data) {
+      final msg = data is Map ? (data['message']?.toString() ?? 'Call failed.') : 'Call failed.';
+      onCallError?.call(msg);
+    });
+
+    // --- WebRTC Room Signaling events ---
     _socket!.on('room-joined', (data) {
-      if (_isDisposed || data is! Map) return;
+      if (data is! Map) return;
       final map = Map<String, dynamic>.from(data);
       final roomId = map['roomId']?.toString() ?? '';
       final peerCount = (map['peerCount'] as num?)?.toInt() ?? 1;
@@ -88,57 +149,135 @@ class SignalingService {
     });
 
     _socket!.on('room-full', (data) {
-      if (_isDisposed) return;
       final roomId = data is Map ? (data['roomId']?.toString() ?? '') : '';
       onRoomFull?.call(roomId);
     });
 
     _socket!.on('room-error', (data) {
-      if (_isDisposed) return;
       final message = data is Map ? (data['error']?.toString() ?? 'Room error') : 'Room error';
-      onError?.call(message);
+      onRoomError?.call(message);
     });
 
     _socket!.on('peer-joined', (data) {
-      if (_isDisposed) return;
       final peerId = data is Map ? (data['peerId']?.toString() ?? '') : '';
       onPeerJoined?.call(peerId);
     });
 
     _socket!.on('peer-disconnected', (data) {
-      if (_isDisposed) return;
       final peerId = data is Map ? (data['peerId']?.toString() ?? '') : '';
       onPeerDisconnected?.call(peerId);
     });
 
     _socket!.on('offer', (data) {
-      if (_isDisposed || data is! Map) return;
+      if (data is! Map) return;
       onOffer?.call(Map<String, dynamic>.from(data));
     });
 
     _socket!.on('answer', (data) {
-      if (_isDisposed || data is! Map) return;
+      if (data is! Map) return;
       onAnswer?.call(Map<String, dynamic>.from(data));
     });
 
     _socket!.on('ice-candidate', (data) {
-      if (_isDisposed || data is! Map) return;
+      if (data is! Map) return;
       onIceCandidate?.call(Map<String, dynamic>.from(data));
     });
 
     _socket!.connect();
   }
 
+  void registerUser({
+    required String personalId,
+    String? fcmToken,
+    String? apnsVoipToken,
+    required String platform,
+  }) {
+    _registeredPersonalId = personalId;
+    if (fcmToken != null) _fcmToken = fcmToken;
+    if (apnsVoipToken != null) _apnsVoipToken = apnsVoipToken;
+    _platform = platform;
+
+    connect();
+    if (_socket?.connected == true) {
+      _emitRegisterUser();
+    }
+  }
+
+  void _emitRegisterUser() {
+    if (_registeredPersonalId == null) return;
+    _socket?.emit('register-user', {
+      'personalId': _registeredPersonalId,
+      'fcmToken': _fcmToken,
+      'apnsVoipToken': _apnsVoipToken,
+      'platform': _platform,
+    });
+  }
+
+  void callUser({
+    required String callerId,
+    required String targetId,
+    required String roomId,
+    required String callUuid,
+  }) {
+    connect();
+    _socket?.emit('call-user', {
+      'callerId': callerId,
+      'targetId': targetId,
+      'roomId': roomId,
+      'callUuid': callUuid,
+    });
+  }
+
+  void acceptCall({
+    required String callerId,
+    required String targetId,
+    required String roomId,
+    required String callUuid,
+  }) {
+    connect();
+    _socket?.emit('call-accepted', {
+      'callerId': callerId,
+      'targetId': targetId,
+      'roomId': roomId,
+      'callUuid': callUuid,
+    });
+  }
+
+  void rejectCall({
+    required String callerId,
+    required String targetId,
+    required String roomId,
+    required String callUuid,
+    String reason = 'declined',
+  }) {
+    _socket?.emit('call-rejected', {
+      'callerId': callerId,
+      'targetId': targetId,
+      'roomId': roomId,
+      'callUuid': callUuid,
+      'reason': reason,
+    });
+  }
+
+  void cancelCall({
+    required String callerId,
+    required String targetId,
+    required String roomId,
+    required String callUuid,
+  }) {
+    _socket?.emit('cancel-call', {
+      'callerId': callerId,
+      'targetId': targetId,
+      'roomId': roomId,
+      'callUuid': callUuid,
+    });
+  }
+
   void joinRoom(String roomId) {
     _currentRoomId = roomId;
-    if (_socket == null) {
-      connect();
-      return;
-    }
-    if (_socket!.connected) {
+    connect();
+    if (_socket?.connected == true) {
       _socket!.emit('join-room', {'roomId': roomId});
-    } else {
-      _socket!.connect();
     }
   }
 
@@ -174,13 +313,14 @@ class SignalingService {
     }
   }
 
-  void dispose() {
-    if (_isDisposed) return;
-    _isDisposed = true;
-    leaveRoom();
-    _socket?.clearListeners();
-    _socket?.disconnect();
-    _socket?.dispose();
-    _socket = null;
+  void clearRoomCallbacks() {
+    onRoomError = null;
+    onRoomJoined = null;
+    onRoomFull = null;
+    onPeerJoined = null;
+    onPeerDisconnected = null;
+    onOffer = null;
+    onAnswer = null;
+    onIceCandidate = null;
   }
 }

@@ -1,5 +1,12 @@
 # Node / Server
 server/node_modules/
+server/users.json
+server/firebase-service-account.json
+server/apns-key.p8
+*.p8
+firebase-service-account.json
+google-services.json
+GoogleService-Info.plist
 npm-debug.log*
 .env
 .env.*

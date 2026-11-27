@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -7,9 +8,20 @@ const cors = require('cors');
 const express = require('express');
 const { Server } = require('socket.io');
 
+const {
+  initPushProviders,
+  sendCallWakeupPush,
+  getPushStatus,
+} = require('./push_service');
+
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const USERS_DB_PATH = path.join(__dirname, 'users.json');
 const MAX_PEERS_PER_ROOM = 2;
+const PERSONAL_ID_REGEX = /^\d{4,6}$/;
+
+// Initialize FCM & APNs VoIP providers gracefully (never crashes if keys are missing)
+initPushProviders();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -22,8 +34,65 @@ app.use(
 );
 app.use(express.json());
 
-// Track active rooms: roomId -> Set<socketId>
+// Active WebRTC rooms: roomId -> Set<socketId>
 const rooms = new Map();
+
+// Registered Personal ID profiles:
+// personalId -> { personalId, socketId, fcmToken, apnsVoipToken, platform, updatedAt }
+const users = new Map();
+
+// Pending ringing calls: roomId -> { callerId, targetId, callUuid, createdAt }
+const pendingCalls = new Map();
+
+function loadUsersFromDisk() {
+  try {
+    if (!fs.existsSync(USERS_DB_PATH)) return;
+    const raw = fs.readFileSync(USERS_DB_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const [personalId, profile] of Object.entries(parsed)) {
+        if (PERSONAL_ID_REGEX.test(personalId) && profile && typeof profile === 'object') {
+          users.set(personalId, {
+            personalId,
+            socketId: null, // Active sockets are always empty on server restart
+            fcmToken: profile.fcmToken || null,
+            apnsVoipToken: profile.apnsVoipToken || null,
+            platform: profile.platform || 'unknown',
+            updatedAt: profile.updatedAt || Date.now(),
+          });
+        }
+      }
+      console.log(`[Users] Loaded ${users.size} registered Personal IDs from users.json`);
+    }
+  } catch (err) {
+    console.warn('[Users] Could not load users.json, starting fresh:', err.message);
+  }
+}
+
+let persistTimer = null;
+function schedulePersistUsers() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      const obj = {};
+      for (const [id, profile] of users.entries()) {
+        obj[id] = {
+          personalId: profile.personalId,
+          fcmToken: profile.fcmToken,
+          apnsVoipToken: profile.apnsVoipToken,
+          platform: profile.platform,
+          updatedAt: profile.updatedAt,
+        };
+      }
+      fs.writeFileSync(USERS_DB_PATH, JSON.stringify(obj, null, 2), 'utf8');
+    } catch (err) {
+      console.error('[Users] Failed to persist users.json:', err.message);
+    }
+  }, 500);
+}
+
+loadUsersFromDisk();
 
 // Health check endpoint
 app.get('/health', (_req, res) => {
@@ -31,6 +100,8 @@ app.get('/health', (_req, res) => {
     status: 'ok',
     service: 'WebRTC Signaling & Web App',
     domain: 'call.zymoweb.com',
+    registeredUsers: users.size,
+    push: getPushStatus(),
   });
 });
 
@@ -70,6 +141,16 @@ const io = new Server(server, {
   pingInterval: 25000,
 });
 
+function generateRoomId() {
+  return String(100000 + crypto.randomInt(900000));
+}
+
+function getLiveSocket(socketId) {
+  if (!socketId) return null;
+  const targetSocket = io.sockets.sockets.get(socketId);
+  return targetSocket && targetSocket.connected ? targetSocket : null;
+}
+
 function removeSocketFromCurrentRoom(socket) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
@@ -90,11 +171,230 @@ function removeSocketFromCurrentRoom(socket) {
     peerId: socket.id,
   });
 
-  console.log(`[Room ${roomId}] Peer ${socket.id} left (${peers ? peers.size : 0}/${MAX_PEERS_PER_ROOM})`);
+  console.log(
+    `[Room ${roomId}] Peer ${socket.id} left (${peers ? peers.size : 0}/${MAX_PEERS_PER_ROOM})`
+  );
 }
 
 io.on('connection', (socket) => {
   console.log(`[Socket] Connected: ${socket.id} (transport: ${socket.conn.transport.name})`);
+
+  // =========================================================================
+  // 1. Personal ID Registration & Direct Call Signaling
+  // =========================================================================
+
+  socket.on('register-user', (payload, ack) => {
+    const personalId = String((payload && payload.personalId) || '').trim();
+    if (!PERSONAL_ID_REGEX.test(personalId)) {
+      const errRes = { ok: false, error: 'INVALID_PERSONAL_ID' };
+      socket.emit('register-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    // Clear previous Personal ID binding on this socket if changing IDs
+    const prevId = socket.data.personalId;
+    if (prevId && prevId !== personalId) {
+      const prevProfile = users.get(prevId);
+      if (prevProfile && prevProfile.socketId === socket.id) {
+        prevProfile.socketId = null;
+      }
+    }
+
+    const existing = users.get(personalId) || {};
+    const profile = {
+      personalId,
+      socketId: socket.id,
+      fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : existing.fcmToken || null,
+      apnsVoipToken:
+        payload.apnsVoipToken !== undefined ? payload.apnsVoipToken : existing.apnsVoipToken || null,
+      platform: payload.platform || existing.platform || 'unknown',
+      updatedAt: Date.now(),
+    };
+
+    users.set(personalId, profile);
+    socket.data.personalId = personalId;
+    schedulePersistUsers();
+
+    console.log(
+      `[Users] Registered ID ${personalId} (socket=${socket.id}, platform=${profile.platform}, fcm=${Boolean(
+        profile.fcmToken
+      )}, apns=${Boolean(profile.apnsVoipToken)})`
+    );
+
+    const res = { ok: true, personalId };
+    socket.emit('user-registered', res);
+    if (typeof ack === 'function') ack(res);
+  });
+
+  socket.on('call-user', async (payload, ack) => {
+    const callerId = String((payload && payload.callerId) || socket.data.personalId || '').trim();
+    const targetId = String((payload && payload.targetId) || '').trim();
+    const roomId = String((payload && payload.roomId) || generateRoomId()).trim();
+    const callUuid = String((payload && payload.callUuid) || crypto.randomUUID());
+
+    if (!PERSONAL_ID_REGEX.test(callerId) || !PERSONAL_ID_REGEX.test(targetId)) {
+      const errRes = {
+        ok: false,
+        code: 'INVALID_ID',
+        message: 'Caller and recipient IDs must be 4 to 6 digits.',
+      };
+      socket.emit('call-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    if (callerId === targetId) {
+      const errRes = {
+        ok: false,
+        code: 'SELF_CALL',
+        message: 'You cannot call your own Personal ID.',
+      };
+      socket.emit('call-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    const targetProfile = users.get(targetId);
+    if (!targetProfile) {
+      const errRes = {
+        ok: false,
+        code: 'USER_NOT_FOUND',
+        message: `Personal ID ${targetId} is not registered yet.`,
+      };
+      socket.emit('call-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    pendingCalls.set(roomId, {
+      callerId,
+      targetId,
+      roomId,
+      callUuid,
+      createdAt: Date.now(),
+    });
+
+    const targetSocket = getLiveSocket(targetProfile.socketId);
+    if (targetSocket) {
+      console.log(`[Call] ${callerId} -> ${targetId} (room=${roomId}) via live Socket.io`);
+      targetSocket.emit('incoming-call', {
+        callerId,
+        targetId,
+        roomId,
+        callUuid,
+      });
+
+      const res = { ok: true, targetId, roomId, callUuid, delivery: 'socket' };
+      socket.emit('call-ringing', res);
+      if (typeof ack === 'function') ack(res);
+      return;
+    }
+
+    // Target is offline or backgrounded: wake up via FCM (Android) and/or APNs VoIP (iOS)
+    console.log(`[Call] ${callerId} -> ${targetId} (room=${roomId}) offline — dispatching push wake-up`);
+    const pushResult = await sendCallWakeupPush(targetProfile, {
+      callerId,
+      roomId,
+      callUuid,
+      type: 'incoming_call',
+    });
+
+    const res = {
+      ok: true,
+      targetId,
+      roomId,
+      callUuid,
+      delivery: 'push',
+      pushResult,
+    };
+    socket.emit('call-ringing', res);
+    if (typeof ack === 'function') ack(res);
+  });
+
+  socket.on('call-accepted', (payload) => {
+    if (!payload) return;
+    const roomId = String(payload.roomId || '').trim();
+    const pending = pendingCalls.get(roomId);
+    const callerId = String(payload.callerId || (pending && pending.callerId) || '').trim();
+    const targetId = String(payload.targetId || socket.data.personalId || '').trim();
+    const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
+
+    pendingCalls.delete(roomId);
+
+    const callerProfile = users.get(callerId);
+    const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
+    if (callerSocket) {
+      callerSocket.emit('call-accepted', {
+        callerId,
+        targetId,
+        roomId,
+        callUuid,
+      });
+    }
+    console.log(`[Call] Accepted by ${targetId} for caller ${callerId} (room=${roomId})`);
+  });
+
+  socket.on('call-rejected', (payload) => {
+    if (!payload) return;
+    const roomId = String(payload.roomId || '').trim();
+    const pending = pendingCalls.get(roomId);
+    const callerId = String(payload.callerId || (pending && pending.callerId) || '').trim();
+    const targetId = String(payload.targetId || socket.data.personalId || '').trim();
+    const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
+    const reason = String(payload.reason || 'declined');
+
+    pendingCalls.delete(roomId);
+
+    const callerProfile = users.get(callerId);
+    const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
+    if (callerSocket) {
+      callerSocket.emit('call-rejected', {
+        callerId,
+        targetId,
+        roomId,
+        callUuid,
+        reason,
+      });
+    }
+    console.log(`[Call] Rejected by ${targetId} for caller ${callerId} (room=${roomId}, reason=${reason})`);
+  });
+
+  socket.on('cancel-call', async (payload) => {
+    if (!payload) return;
+    const roomId = String(payload.roomId || '').trim();
+    const pending = pendingCalls.get(roomId);
+    const callerId = String(payload.callerId || socket.data.personalId || '').trim();
+    const targetId = String(payload.targetId || (pending && pending.targetId) || '').trim();
+    const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
+
+    pendingCalls.delete(roomId);
+
+    const targetProfile = users.get(targetId);
+    if (!targetProfile) return;
+
+    const targetSocket = getLiveSocket(targetProfile.socketId);
+    if (targetSocket) {
+      targetSocket.emit('call-cancelled', {
+        callerId,
+        targetId,
+        roomId,
+        callUuid,
+      });
+    } else {
+      await sendCallWakeupPush(targetProfile, {
+        callerId,
+        roomId,
+        callUuid,
+        type: 'call_cancelled',
+      });
+    }
+    console.log(`[Call] Cancelled by ${callerId} -> ${targetId} (room=${roomId})`);
+  });
+
+  // =========================================================================
+  // 2. WebRTC Room Signaling (max 2 peers per room)
+  // =========================================================================
 
   socket.on('join-room', (payload, ack) => {
     const rawRoomId = typeof payload === 'string' ? payload : payload && payload.roomId;
@@ -107,7 +407,6 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Leave any previous room if socket is switching rooms
     if (socket.data.roomId && socket.data.roomId !== roomId) {
       removeSocketFromCurrentRoom(socket);
     }
@@ -197,6 +496,16 @@ io.on('connection', (socket) => {
   socket.on('disconnect', (reason) => {
     console.log(`[Socket] Disconnected: ${socket.id} (${reason})`);
     removeSocketFromCurrentRoom(socket);
+
+    // Mark user offline on socket disconnect while preserving push tokens
+    const personalId = socket.data.personalId;
+    if (personalId) {
+      const profile = users.get(personalId);
+      if (profile && profile.socketId === socket.id) {
+        profile.socketId = null;
+        console.log(`[Users] ID ${personalId} went offline (push tokens retained)`);
+      }
+    }
   });
 });
 

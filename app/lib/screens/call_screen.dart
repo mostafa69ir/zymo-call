@@ -5,20 +5,26 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../config/webrtc_config.dart';
+import '../services/push_callkit_service.dart';
 import '../services/signaling_service.dart';
 import '../services/webrtc_service.dart';
 
 class CallScreen extends StatefulWidget {
-  const CallScreen({super.key, required this.roomId});
+  const CallScreen({
+    super.key,
+    required this.roomId,
+    this.peerPersonalId,
+  });
 
   final String roomId;
+  final String? peerPersonalId;
 
   @override
   State<CallScreen> createState() => _CallScreenState();
 }
 
 class _CallScreenState extends State<CallScreen> {
-  final SignalingService _signaling = SignalingService();
+  final SignalingService _signaling = SignalingService.instance;
   final WebRtcService _webrtc = WebRtcService();
 
   CallConnectionState _connectionState = CallConnectionState.initializing;
@@ -142,7 +148,7 @@ class _CallScreenState extends State<CallScreen> {
       setState(() => _connectionState = CallConnectionState.peerDisconnected);
     };
 
-    _signaling.onError = (message) {
+    _signaling.onRoomError = (message) {
       if (!mounted) return;
       setState(() {
         _connectionState = CallConnectionState.error;
@@ -199,7 +205,12 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _cleanupResources() async {
     if (_isCleaningUp) return;
     _isCleaningUp = true;
-    _signaling.dispose();
+
+    // Leave only the WebRTC room while keeping the user's Personal ID socket connected
+    _signaling.leaveRoom();
+    _signaling.clearRoomCallbacks();
+
+    await PushCallKitService.instance.endAllCalls();
     await _webrtc.dispose();
   }
 
@@ -271,7 +282,7 @@ class _CallScreenState extends State<CallScreen> {
                 else
                   _buildWaitingOverlay(statusText),
 
-                // 2. Top status & Room ID bar
+                // 2. Top status & Peer/Room pill bar
                 Positioned(
                   top: padding.top + 14,
                   left: 16,
@@ -338,7 +349,9 @@ class _CallScreenState extends State<CallScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                'Room ${widget.roomId}',
+                                widget.peerPersonalId != null
+                                    ? 'ID ${widget.peerPersonalId}'
+                                    : 'Room ${widget.roomId}',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w600,
@@ -512,6 +525,11 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Widget _buildWaitingOverlay(String statusText) {
+    final subtitle = _errorMessage ??
+        (widget.peerPersonalId != null
+            ? 'Connecting with ID ${widget.peerPersonalId}...'
+            : 'Share Room ${widget.roomId} to invite your peer.');
+
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -552,26 +570,13 @@ class _CallScreenState extends State<CallScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                _errorMessage ?? 'Share Room ${widget.roomId} to invite your peer.',
+                subtitle,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: Colors.white70,
                   fontSize: 15,
                 ),
               ),
-              if (_errorMessage == null) ...[
-                const SizedBox(height: 20),
-                OutlinedButton.icon(
-                  onPressed: _copyInviteLink,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  ),
-                  icon: const Icon(Icons.link_rounded, size: 18),
-                  label: const Text('Copy Invite Link'),
-                ),
-              ],
             ],
           ),
         ),

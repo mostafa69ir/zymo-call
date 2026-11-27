@@ -1,7 +1,7 @@
 {
   "name": "zymo-call-server",
-  "version": "1.0.0",
-  "description": "WebRTC Signaling & Flutter Web Static Server for call.zymoweb.com",
+  "version": "2.0.0",
+  "description": "WebRTC Signaling, Personal ID Registry, Push Wake-Up (FCM/APNs VoIP) & Flutter Web Static Server for call.zymoweb.com",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -10,8 +10,10 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
+    "@parse/node-apn": "^6.1.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "firebase-admin": "^13.0.2",
     "socket.io": "^4.8.1"
   }
 }
