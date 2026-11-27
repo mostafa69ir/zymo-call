@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -55,9 +56,10 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _outgoingCallUuid;
   bool _isOutgoingDialogOpen = false;
 
-  // Track active incoming Web dialog (mobile uses native CallKit UI)
-  String? _incomingWebCallUuid;
-  bool _isIncomingWebDialogOpen = false;
+  // Track active incoming call dialog (shown in-app on Web, Android, Chromebook & iOS)
+  String? _incomingCallUuid;
+  bool _isIncomingDialogOpen = false;
+  Timer? _incomingRingTimeout;
 
   @override
   void initState() {
@@ -106,18 +108,19 @@ class _HomeScreenState extends State<HomeScreen> {
       final callUuid = data['callUuid']?.toString() ?? _uuid.v4();
       if (roomId.isEmpty) return;
 
+      // Always show the in-app incoming call dialog when the app is open
+      // (essential on Chromebook where system notifications auto-hide after a few seconds)
+      _showIncomingCallDialog(
+        callerId: callerId,
+        roomId: roomId,
+        callUuid: callUuid,
+      );
+
       if (!kIsWeb) {
-        RingtoneService.startIncomingRingtone();
         PushCallKitService.showNativeIncomingCall(
           callUuid: callUuid,
           callerId: callerId,
           roomId: roomId,
-        );
-      } else {
-        _showWebIncomingCallDialog(
-          callerId: callerId,
-          roomId: roomId,
-          callUuid: callUuid,
         );
       }
     };
@@ -142,9 +145,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final callUuid = data['callUuid']?.toString() ?? '';
       if (!kIsWeb && callUuid.isNotEmpty) {
         _pushCallKit.endCall(callUuid);
-      } else if (_isIncomingWebDialogOpen &&
-          (callUuid.isEmpty || callUuid == _incomingWebCallUuid)) {
-        _dismissIncomingWebDialog();
+      }
+      if (_isIncomingDialogOpen &&
+          (callUuid.isEmpty || callUuid == _incomingCallUuid)) {
+        _dismissIncomingDialog();
         _showSnackBar('Caller cancelled the call.');
       }
     };
@@ -157,6 +161,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!kIsWeb) {
       _pushCallKit.onTokensUpdated = (fcmToken, apnsVoipToken) {
         _registerWithServer(fcmToken: fcmToken, apnsVoipToken: apnsVoipToken);
+      };
+      _pushCallKit.onCallDismissedFromNative = () {
+        _dismissIncomingDialog();
       };
     }
 
@@ -215,6 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _incomingRingTimeout?.cancel();
     RingtoneService.stop();
     _targetIdController.dispose();
     super.dispose();
@@ -334,15 +342,24 @@ class _HomeScreenState extends State<HomeScreen> {
     _outgoingCallUuid = null;
   }
 
-  void _showWebIncomingCallDialog({
+  void _showIncomingCallDialog({
     required String callerId,
     required String roomId,
     required String callUuid,
   }) {
-    if (_isIncomingWebDialogOpen || !mounted) return;
-    _isIncomingWebDialogOpen = true;
-    _incomingWebCallUuid = callUuid;
+    if (_isIncomingDialogOpen || !mounted) return;
+    _isIncomingDialogOpen = true;
+    _incomingCallUuid = callUuid;
     RingtoneService.startIncomingRingtone();
+
+    // Auto-stop ringtone and dismiss after 30 seconds so audio never gets stuck
+    _incomingRingTimeout?.cancel();
+    _incomingRingTimeout = Timer(const Duration(seconds: 30), () {
+      if (!kIsWeb) {
+        _pushCallKit.endCall(callUuid);
+      }
+      _dismissIncomingDialog();
+    });
 
     showDialog<void>(
       context: context,
@@ -362,13 +379,16 @@ class _HomeScreenState extends State<HomeScreen> {
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(foregroundColor: Colors.redAccent),
               onPressed: () {
+                if (!kIsWeb) {
+                  _pushCallKit.endCall(callUuid);
+                }
                 _signaling.rejectCall(
                   callerId: callerId,
                   targetId: widget.personalId,
                   roomId: roomId,
                   callUuid: callUuid,
                 );
-                _dismissIncomingWebDialog();
+                _dismissIncomingDialog();
               },
               icon: const Icon(Icons.call_end_rounded),
               label: const Text('Decline'),
@@ -379,7 +399,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 foregroundColor: Colors.white,
               ),
               onPressed: () {
-                _dismissIncomingWebDialog();
+                if (!kIsWeb) {
+                  _pushCallKit.endCall(callUuid);
+                }
+                _dismissIncomingDialog();
                 _signaling.acceptCall(
                   callerId: callerId,
                   targetId: widget.personalId,
@@ -395,17 +418,19 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       },
     ).then((_) {
-      _isIncomingWebDialogOpen = false;
-      _incomingWebCallUuid = null;
+      _incomingRingTimeout?.cancel();
+      _isIncomingDialogOpen = false;
+      _incomingCallUuid = null;
       RingtoneService.stop();
     });
   }
 
-  void _dismissIncomingWebDialog() {
+  void _dismissIncomingDialog() {
+    _incomingRingTimeout?.cancel();
     RingtoneService.stop();
-    if (_isIncomingWebDialogOpen && mounted) {
-      _isIncomingWebDialogOpen = false;
-      _incomingWebCallUuid = null;
+    if (_isIncomingDialogOpen && mounted) {
+      _isIncomingDialogOpen = false;
+      _incomingCallUuid = null;
       Navigator.of(context, rootNavigator: true).pop();
     }
   }

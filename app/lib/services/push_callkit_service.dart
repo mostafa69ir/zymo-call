@@ -72,6 +72,7 @@ class PushCallKitService {
   void Function(String? fcmToken, String? apnsVoipToken)? onTokensUpdated;
   void Function(IncomingCallPayload payload)? onCallAccepted;
   void Function(IncomingCallPayload payload)? onCallDeclined;
+  VoidCallback? onCallDismissedFromNative;
 
   String? get fcmToken => _fcmToken;
   String? get apnsVoipToken => _apnsVoipToken;
@@ -178,14 +179,18 @@ class PushCallKitService {
 
       switch (event.event) {
         case Event.actionCallAccept:
+          onCallDismissedFromNative?.call();
           if (roomId.isNotEmpty) {
             onCallAccepted?.call(payload);
           }
         case Event.actionCallDecline:
         case Event.actionCallTimeout:
+          onCallDismissedFromNative?.call();
           if (roomId.isNotEmpty) {
             onCallDeclined?.call(payload);
           }
+        case Event.actionCallEnded:
+          onCallDismissedFromNative?.call();
         case Event.actionDidUpdateDevicePushTokenVoip:
           final voipToken = body['deviceTokenVoIP']?.toString();
           if (voipToken != null && voipToken.isNotEmpty) {
