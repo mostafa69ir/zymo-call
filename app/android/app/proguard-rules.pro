@@ -14,3 +14,6 @@
 # Keep flutter_callkit_incoming classes used via reflection/broadcasts
 -keep class com.hiennv.flutter_callkit_incoming.** { *; }
 -dontwarn com.hiennv.flutter_callkit_incoming.**
+
+# Suppress R8 warnings for optional Play Store deferred components referenced by Flutter engine
+-dontwarn com.google.android.play.core.**
