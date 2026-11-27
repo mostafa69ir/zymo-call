@@ -255,11 +255,11 @@ class PushCallKitService {
       android: const AndroidParams(
         isCustomNotification: true,
         isShowLogo: false,
-        ringtonePath: 'system_ringtone_default',
+        ringtonePath: 'zymo_ringtone',
         backgroundColor: '#0F172A',
         actionColor: '#4F46E5',
         textColor: '#FFFFFF',
-        incomingCallNotificationChannelName: 'Incoming Calls',
+        incomingCallNotificationChannelName: 'Incoming Video Calls',
         missedCallNotificationChannelName: 'Missed Calls',
         isShowFullLockedScreen: true,
       ),
