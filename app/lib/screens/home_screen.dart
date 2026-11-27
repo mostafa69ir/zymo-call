@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/push_callkit_service.dart';
+import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
 import 'call_screen.dart';
@@ -142,6 +143,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    RingtoneService.stop();
     _targetIdController.dispose();
     super.dispose();
   }
@@ -200,6 +202,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showOutgoingRingingDialog(String targetId, String roomId, String callUuid) {
     _isOutgoingDialogOpen = true;
+    RingtoneService.startOutgoingRingback();
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -244,10 +247,12 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     ).then((_) {
       _isOutgoingDialogOpen = false;
+      RingtoneService.stop();
     });
   }
 
   void _dismissOutgoingDialog() {
+    RingtoneService.stop();
     if (_isOutgoingDialogOpen && mounted) {
       _isOutgoingDialogOpen = false;
       Navigator.of(context, rootNavigator: true).pop();
@@ -265,6 +270,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isIncomingWebDialogOpen || !mounted) return;
     _isIncomingWebDialogOpen = true;
     _incomingWebCallUuid = callUuid;
+    RingtoneService.startIncomingRingtone();
 
     showDialog<void>(
       context: context,
@@ -319,10 +325,12 @@ class _HomeScreenState extends State<HomeScreen> {
     ).then((_) {
       _isIncomingWebDialogOpen = false;
       _incomingWebCallUuid = null;
+      RingtoneService.stop();
     });
   }
 
   void _dismissIncomingWebDialog() {
+    RingtoneService.stop();
     if (_isIncomingWebDialogOpen && mounted) {
       _isIncomingWebDialogOpen = false;
       _incomingWebCallUuid = null;
