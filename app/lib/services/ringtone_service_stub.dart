@@ -20,4 +20,8 @@ class RingtoneService {
   static void stop() {
     _channel.invokeMethod<void>('stop').catchError((_) {});
   }
+
+  static void setKeepScreenOn(bool enabled) {
+    _channel.invokeMethod<void>('setKeepScreenOn', enabled).catchError((_) {});
+  }
 }

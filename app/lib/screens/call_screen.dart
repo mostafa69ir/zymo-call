@@ -46,6 +46,7 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     RingtoneService.stop();
+    RingtoneService.setKeepScreenOn(true);
     _startCallSession();
   }
 
@@ -225,6 +226,7 @@ class _CallScreenState extends State<CallScreen> {
 
     // Leave only the WebRTC room while keeping the user's Personal ID socket connected
     RingtoneService.stop();
+    RingtoneService.setKeepScreenOn(false);
     _signaling.leaveRoom();
     _signaling.clearRoomCallbacks();
 

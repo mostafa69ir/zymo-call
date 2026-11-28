@@ -36,6 +36,12 @@ import flutter_callkit_incoming
       case "stop":
         self?.stopTone()
         result(nil)
+      case "setKeepScreenOn":
+        let enabled = (call.arguments as? Bool) ?? false
+        DispatchQueue.main.async {
+          UIApplication.shared.isIdleTimerDisabled = enabled
+        }
+        result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }

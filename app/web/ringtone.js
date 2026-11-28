@@ -104,9 +104,33 @@
     loopTimer = setInterval(playPattern, 2300);
   }
 
+  var wakeLockSentinel = null;
+
+  function setKeepScreenOn(enabled) {
+    try {
+      if (enabled) {
+        if ('wakeLock' in navigator && !wakeLockSentinel) {
+          navigator.wakeLock
+            .request('screen')
+            .then(function (sentinel) {
+              wakeLockSentinel = sentinel;
+              sentinel.addEventListener('release', function () {
+                wakeLockSentinel = null;
+              });
+            })
+            .catch(function () {});
+        }
+      } else if (wakeLockSentinel) {
+        wakeLockSentinel.release().catch(function () {});
+        wakeLockSentinel = null;
+      }
+    } catch (_) {}
+  }
+
   window.zymoRingtone = {
     startOutgoing: startOutgoing,
     startIncoming: startIncoming,
     stop: stop,
+    setKeepScreenOn: setKeepScreenOn,
   };
 })();
