@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_id_screen.dart';
+import 'services/call_history_service.dart';
 import 'services/chat_storage_service.dart';
 import 'services/contacts_service.dart';
 import 'services/push_callkit_service.dart';
@@ -18,6 +19,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ChatStorageService.instance.ensureLoaded();
   await ContactsService.instance.ensureLoaded();
+  await CallHistoryService.instance.ensureLoaded();
   if (!kIsWeb) {
     await PushCallKitService.instance.initialize();
   }

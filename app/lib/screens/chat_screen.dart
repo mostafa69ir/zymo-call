@@ -12,11 +12,13 @@ class ChatScreen extends StatefulWidget {
     required this.myPersonalId,
     required this.peerPersonalId,
     required this.onStartCall,
+    this.embedded = false,
   });
 
   final String myPersonalId;
   final String peerPersonalId;
   final void Function(String targetId, {required bool isVideo}) onStartCall;
+  final bool embedded;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -37,6 +39,15 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.peerPersonalId != widget.peerPersonalId) {
+      _storage.setActivePeer(widget.peerPersonalId);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    }
   }
 
   @override
@@ -156,7 +167,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       backgroundColor: chatBg,
       appBar: AppBar(
-        titleSpacing: 0,
+        automaticallyImplyLeading: !widget.embedded,
+        titleSpacing: widget.embedded ? 16 : 0,
+        backgroundColor: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
         title: Row(
           children: [
             CircleAvatar(
@@ -207,7 +220,7 @@ class _ChatScreenState extends State<ChatScreen> {
             tooltip: 'Video Call',
             icon: const Icon(Icons.videocam_outlined),
             onPressed: () {
-              Navigator.of(context).pop();
+              if (!widget.embedded) Navigator.of(context).pop();
               widget.onStartCall(widget.peerPersonalId, isVideo: true);
             },
           ),
@@ -215,7 +228,7 @@ class _ChatScreenState extends State<ChatScreen> {
             tooltip: 'Voice Call',
             icon: const Icon(Icons.call_outlined),
             onPressed: () {
-              Navigator.of(context).pop();
+              if (!widget.embedded) Navigator.of(context).pop();
               widget.onStartCall(widget.peerPersonalId, isVideo: false);
             },
           ),
@@ -382,15 +395,19 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(width: 8),
                   Material(
-                    color: AppTheme.emerald,
+                    color: AppTheme.whatsappGreen,
                     shape: const CircleBorder(),
                     child: InkWell(
                       onTap: _sendMessage,
                       customBorder: const CircleBorder(),
-                      child: const SizedBox(
+                      child: SizedBox(
                         width: 46,
                         height: 46,
-                        child: Icon(Icons.send_rounded, color: Colors.white, size: 20),
+                        child: Icon(
+                          Icons.send_rounded,
+                          color: isDark ? AppTheme.darkScaffold : Colors.white,
+                          size: 20,
+                        ),
                       ),
                     ),
                   ),

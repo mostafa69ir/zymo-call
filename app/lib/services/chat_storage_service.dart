@@ -44,12 +44,14 @@ class ConversationSummary {
     required this.lastMessage,
     required this.lastTimestampMs,
     required this.unreadCount,
+    required this.lastFromId,
   });
 
   final String peerId;
   final String lastMessage;
   final int lastTimestampMs;
   final int unreadCount;
+  final String lastFromId;
 }
 
 /// Persists direct & in-call chat history locally per peer Personal ID.
@@ -129,6 +131,7 @@ class ChatStorageService {
           lastMessage: last.text,
           lastTimestampMs: last.timestampMs,
           unreadCount: _unreadCounts[entry.key] ?? 0,
+          lastFromId: last.fromId,
         ),
       );
     }
