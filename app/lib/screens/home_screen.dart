@@ -52,6 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final Random _random = Random.secure();
   final Uuid _uuid = const Uuid();
 
+  String? _deviceId;
   bool _isRegistered = false;
   String? _validationError;
   bool _webPushActive = false;
@@ -223,13 +224,19 @@ class _HomeScreenState extends State<HomeScreen> {
       };
     }
 
+    _initDeviceAndRegister();
+  }
+
+  Future<void> _initDeviceAndRegister() async {
+    _deviceId = await UserIdentityService.getOrCreateDeviceId();
+    if (!mounted) return;
     _registerWithServer(
       fcmToken: _pushCallKit.fcmToken,
       apnsVoipToken: _pushCallKit.apnsVoipToken,
     );
 
     if (kIsWeb) {
-      _syncExistingWebPush();
+      await _syncExistingWebPush();
     }
   }
 
@@ -269,6 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }) {
     _signaling.registerUser(
       personalId: widget.personalId,
+      deviceId: _deviceId,
       fcmToken: fcmToken,
       apnsVoipToken: apnsVoipToken,
       webPushSubscription: webPushSubscription,

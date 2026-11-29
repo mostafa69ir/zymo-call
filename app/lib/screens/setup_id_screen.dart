@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
 
 /// First-launch onboarding screen where the user chooses and saves their
@@ -54,6 +55,21 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
       _saving = true;
       _errorText = null;
     });
+
+    final deviceId = await UserIdentityService.getOrCreateDeviceId();
+    final claimResult = await SignalingService.instance.claimPersonalId(
+      personalId: value,
+      deviceId: deviceId,
+    );
+
+    if (!mounted) return;
+    if (!claimResult.ok) {
+      setState(() {
+        _saving = false;
+        _errorText = claimResult.message ?? 'This Personal ID is already taken.';
+      });
+      return;
+    }
 
     await UserIdentityService.savePersonalId(value);
     if (!mounted) return;

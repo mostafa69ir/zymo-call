@@ -96,6 +96,7 @@ function loadUsersFromDisk() {
         if (PERSONAL_ID_REGEX.test(personalId) && profile && typeof profile === 'object') {
           users.set(personalId, {
             personalId,
+            ownerDeviceId: profile.ownerDeviceId || null,
             socketId: null, // Active sockets are always empty on server restart
             fcmToken: profile.fcmToken || null,
             apnsVoipToken: profile.apnsVoipToken || null,
@@ -122,6 +123,7 @@ function schedulePersistUsers() {
       for (const [id, profile] of users.entries()) {
         obj[id] = {
           personalId: profile.personalId,
+          ownerDeviceId: profile.ownerDeviceId || null,
           fcmToken: profile.fcmToken,
           apnsVoipToken: profile.apnsVoipToken,
           webPushSubscription: profile.webPushSubscription,
@@ -368,13 +370,66 @@ io.on('connection', (socket) => {
   socket.emit('ice-servers', { iceServers: buildIceServers() });
 
   // =========================================================================
-  // 1. Personal ID Registration & Direct Call Signaling
+  // 1. Personal ID Uniqueness Check, Registration & Direct Call Signaling
   // =========================================================================
+
+  socket.on('claim-personal-id', (payload, ack) => {
+    const personalId = String((payload && payload.personalId) || '').trim();
+    const deviceId = String((payload && payload.deviceId) || '').trim();
+
+    if (!PERSONAL_ID_REGEX.test(personalId)) {
+      const errRes = { ok: false, code: 'INVALID_PERSONAL_ID', message: 'Personal ID must be 4 to 6 digits.' };
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    const existing = users.get(personalId);
+    if (existing && existing.ownerDeviceId && deviceId && existing.ownerDeviceId !== deviceId) {
+      const takenRes = {
+        ok: false,
+        code: 'ID_TAKEN',
+        message: `Personal ID ${personalId} is already taken. Please choose another number.`,
+      };
+      if (typeof ack === 'function') ack(takenRes);
+      return;
+    }
+
+    // Reserve this Personal ID for this device
+    const profile = {
+      personalId,
+      ownerDeviceId: deviceId || (existing && existing.ownerDeviceId) || null,
+      socketId: socket.id,
+      fcmToken: (existing && existing.fcmToken) || null,
+      apnsVoipToken: (existing && existing.apnsVoipToken) || null,
+      webPushSubscription: (existing && existing.webPushSubscription) || null,
+      platform: (existing && existing.platform) || 'unknown',
+      updatedAt: Date.now(),
+    };
+    users.set(personalId, profile);
+    socket.data.personalId = personalId;
+    schedulePersistUsers();
+
+    console.log(`[Users] Claimed ID ${personalId} for device ${profile.ownerDeviceId || 'legacy'}`);
+    if (typeof ack === 'function') ack({ ok: true, personalId });
+  });
 
   socket.on('register-user', (payload, ack) => {
     const personalId = String((payload && payload.personalId) || '').trim();
+    const deviceId = String((payload && payload.deviceId) || '').trim();
     if (!PERSONAL_ID_REGEX.test(personalId)) {
       const errRes = { ok: false, error: 'INVALID_PERSONAL_ID' };
+      socket.emit('register-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+
+    const existing = users.get(personalId);
+    if (existing && existing.ownerDeviceId && deviceId && existing.ownerDeviceId !== deviceId) {
+      const errRes = {
+        ok: false,
+        error: 'ID_TAKEN',
+        message: `Personal ID ${personalId} belongs to another device.`,
+      };
       socket.emit('register-error', errRes);
       if (typeof ack === 'function') ack(errRes);
       return;
@@ -389,18 +444,19 @@ io.on('connection', (socket) => {
       }
     }
 
-    const existing = users.get(personalId) || {};
+    const base = existing || {};
     const profile = {
       personalId,
+      ownerDeviceId: base.ownerDeviceId || deviceId || null,
       socketId: socket.id,
-      fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : existing.fcmToken || null,
+      fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : base.fcmToken || null,
       apnsVoipToken:
-        payload.apnsVoipToken !== undefined ? payload.apnsVoipToken : existing.apnsVoipToken || null,
+        payload.apnsVoipToken !== undefined ? payload.apnsVoipToken : base.apnsVoipToken || null,
       webPushSubscription:
         payload.webPushSubscription !== undefined
           ? payload.webPushSubscription
-          : existing.webPushSubscription || null,
-      platform: payload.platform || existing.platform || 'unknown',
+          : base.webPushSubscription || null,
+      platform: payload.platform || base.platform || 'unknown',
       updatedAt: Date.now(),
     };
 

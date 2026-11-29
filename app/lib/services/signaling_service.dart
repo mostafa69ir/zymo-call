@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -28,6 +30,7 @@ class SignalingService {
 
   // Cached registration payload for automatic re-registration on reconnect
   String? _registeredPersonalId;
+  String? _deviceId;
   String? _fcmToken;
   String? _apnsVoipToken;
   Map<String, dynamic>? _webPushSubscription;
@@ -208,14 +211,72 @@ class SignalingService {
     _socket!.connect();
   }
 
+  Future<({bool ok, String? message})> claimPersonalId({
+    required String personalId,
+    required String deviceId,
+  }) async {
+    connect();
+    final socket = _socket;
+    if (socket == null) {
+      return (ok: false, message: 'Unable to reach signaling server.');
+    }
+
+    // Wait briefly for socket connection if not yet connected
+    if (!socket.connected) {
+      final connectedCompleter = Completer<bool>();
+      void onConn(dynamic _) {
+        if (!connectedCompleter.isCompleted) connectedCompleter.complete(true);
+      }
+
+      socket.once('connect', onConn);
+      final isReady = await connectedCompleter.future.timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => false,
+      );
+      if (!isReady) {
+        return (
+          ok: false,
+          message: 'Could not connect to server to verify Personal ID. Please try again.'
+        );
+      }
+    }
+
+    final completer = Completer<({bool ok, String? message})>();
+    socket.emitWithAck(
+      'claim-personal-id',
+      {'personalId': personalId, 'deviceId': deviceId},
+      ack: (dynamic response) {
+        if (completer.isCompleted) return;
+        if (response is Map && response['ok'] == true) {
+          completer.complete((ok: true, message: null));
+        } else {
+          final msg = response is Map
+              ? (response['message']?.toString() ?? 'This Personal ID is already taken.')
+              : 'This Personal ID is already taken.';
+          completer.complete((ok: false, message: msg));
+        }
+      },
+    );
+
+    return completer.future.timeout(
+      const Duration(seconds: 8),
+      onTimeout: () => (
+        ok: false,
+        message: 'Server timed out while verifying Personal ID. Please try again.'
+      ),
+    );
+  }
+
   void registerUser({
     required String personalId,
+    String? deviceId,
     String? fcmToken,
     String? apnsVoipToken,
     Map<String, dynamic>? webPushSubscription,
     required String platform,
   }) {
     _registeredPersonalId = personalId;
+    if (deviceId != null) _deviceId = deviceId;
     if (fcmToken != null) _fcmToken = fcmToken;
     if (apnsVoipToken != null) _apnsVoipToken = apnsVoipToken;
     if (webPushSubscription != null) _webPushSubscription = webPushSubscription;
@@ -231,6 +292,7 @@ class SignalingService {
     if (_registeredPersonalId == null) return;
     _socket?.emit('register-user', {
       'personalId': _registeredPersonalId,
+      'deviceId': _deviceId,
       'fcmToken': _fcmToken,
       'apnsVoipToken': _apnsVoipToken,
       'webPushSubscription': _webPushSubscription,
