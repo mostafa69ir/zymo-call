@@ -203,8 +203,25 @@ app.get('/api/webrtc/ice-servers', (_req, res) => {
   });
 });
 
-// Serve Flutter Web static build from ./public
-app.use(express.static(PUBLIC_DIR));
+// Serve Flutter Web static build from ./public (disable stale cache on entrypoints)
+app.use(
+  express.static(PUBLIC_DIR, {
+    setHeaders: (res, filePath) => {
+      const base = path.basename(filePath);
+      if (
+        base === 'index.html' ||
+        base === 'flutter_bootstrap.js' ||
+        base === 'main.dart.js' ||
+        base === 'flutter_service_worker.js' ||
+        base === 'zymo_push_sw.js' ||
+        base === 'ringtone.js' ||
+        base === 'web_push.js'
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    },
+  })
+);
 
 // SPA fallback so deep links like https://call.zymoweb.com/?room=123456 load cleanly
 app.get('*', (req, res, next) => {
