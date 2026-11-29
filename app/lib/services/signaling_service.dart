@@ -306,6 +306,10 @@ class SignalingService {
     required String toId,
     required String text,
     required int timestampMs,
+    String? attachmentUrl,
+    String? attachmentName,
+    String? attachmentMime,
+    int? attachmentSize,
   }) {
     connect();
     _socket?.emit('send-message', {
@@ -314,6 +318,10 @@ class SignalingService {
       'toId': toId,
       'text': text,
       'timestampMs': timestampMs,
+      if (attachmentUrl != null) 'attachmentUrl': attachmentUrl,
+      if (attachmentName != null) 'attachmentName': attachmentName,
+      if (attachmentMime != null) 'attachmentMime': attachmentMime,
+      if (attachmentSize != null) 'attachmentSize': attachmentSize,
     });
   }
 

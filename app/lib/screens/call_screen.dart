@@ -50,8 +50,9 @@ class _CallScreenState extends State<CallScreen> {
   Timer? _durationTimer;
   int _elapsedSeconds = 0;
 
-  // Draggable local PiP position (video calls only)
+  // Draggable local/remote PiP position & swap state (video calls only)
   Offset? _pipOffset;
+  bool _isLocalMainView = false;
   static const double _pipWidth = 128;
   static const double _pipHeight = 180;
 
@@ -60,6 +61,11 @@ class _CallScreenState extends State<CallScreen> {
     super.initState();
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isEnding) {
+        RingtoneService.setKeepScreenOn(true);
+      }
+    });
     _chatStorage.changes.addListener(_onChatUpdated);
     _startCallSession();
   }
@@ -120,6 +126,7 @@ class _CallScreenState extends State<CallScreen> {
         _wasConnected = true;
         _disconnectCloseTimer?.cancel();
         _disconnectCloseTimer = null;
+        RingtoneService.setKeepScreenOn(true);
         _startDurationTimer();
       } else if ((state == CallConnectionState.reconnecting ||
               state == CallConnectionState.peerDisconnected) &&
@@ -535,8 +542,16 @@ class _CallScreenState extends State<CallScreen> {
             return Stack(
               fit: StackFit.expand,
               children: [
-                // 1. Remote media view (hidden audio renderer for voice calls, full-screen for video)
-                if (widget.isVideoCall && hasRemote)
+                // 1. Main full-screen video (remote by default, or local when swapped via PiP tap)
+                if (widget.isVideoCall && _isLocalMainView)
+                  (_webrtc.isCameraOff
+                      ? _buildCameraOffMainView()
+                      : RTCVideoView(
+                          _webrtc.localRenderer,
+                          mirror: _webrtc.isFrontCamera,
+                          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                        ))
+                else if (widget.isVideoCall && hasRemote)
                   RTCVideoView(
                     _webrtc.remoteRenderer,
                     objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
@@ -641,12 +656,15 @@ class _CallScreenState extends State<CallScreen> {
                   ),
                 ),
 
-                // 3. Draggable Picture-in-Picture (PiP) local camera preview (video calls only)
+                // 3. Draggable & tap-to-swap Picture-in-Picture (PiP) preview (video calls only)
                 if (widget.isVideoCall)
                   Positioned(
                     left: currentPip.dx,
                     top: currentPip.dy,
                     child: GestureDetector(
+                      onTap: () {
+                        setState(() => _isLocalMainView = !_isLocalMainView);
+                      },
                       onPanUpdate: (details) {
                         setState(() {
                           _pipOffset = Offset(
@@ -674,8 +692,25 @@ class _CallScreenState extends State<CallScreen> {
                           ],
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: _webrtc.isCameraOff
-                            ? const Center(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (_isLocalMainView)
+                              (hasRemote
+                                  ? RTCVideoView(
+                                      _webrtc.remoteRenderer,
+                                      objectFit: RTCVideoViewObjectFit
+                                          .RTCVideoViewObjectFitCover,
+                                    )
+                                  : const Center(
+                                      child: Icon(
+                                        Icons.person_outline_rounded,
+                                        color: Colors.white70,
+                                        size: 36,
+                                      ),
+                                    ))
+                            else if (_webrtc.isCameraOff)
+                              const Center(
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -695,12 +730,31 @@ class _CallScreenState extends State<CallScreen> {
                                   ],
                                 ),
                               )
-                            : RTCVideoView(
+                            else
+                              RTCVideoView(
                                 _webrtc.localRenderer,
                                 mirror: _webrtc.isFrontCamera,
                                 objectFit:
                                     RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                               ),
+                            Positioned(
+                              right: 6,
+                              bottom: 6,
+                              child: Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.55),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.open_in_full_rounded,
+                                  color: Colors.white,
+                                  size: 13,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -798,6 +852,25 @@ class _CallScreenState extends State<CallScreen> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCameraOffMainView() {
+    return Container(
+      color: const Color(0xFF0B141A),
+      child: const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.videocam_off_rounded, color: Colors.white70, size: 54),
+            SizedBox(height: 10),
+            Text(
+              'Your camera is off',
+              style: TextStyle(color: Colors.white70, fontSize: 16),
+            ),
+          ],
         ),
       ),
     );

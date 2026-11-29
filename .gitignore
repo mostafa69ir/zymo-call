@@ -2,6 +2,7 @@
 server/node_modules/
 server/users.json
 server/offline_messages.json
+server/uploads/
 server/vapid-keys.json
 server/firebase-service-account.json
 server/apns-key.p8

@@ -76,6 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _outgoingCallUuid;
   bool _outgoingIsVideo = true;
   bool _isOutgoingDialogOpen = false;
+  bool _enteringCallFromDialog = false;
 
   // Incoming call dialog state
   String? _incomingCallUuid;
@@ -162,7 +163,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              content: Text('$senderLabel: ${msg.text}'),
+              content: Text('$senderLabel: ${msg.previewText}'),
               behavior: SnackBarBehavior.floating,
               duration: const Duration(seconds: 4),
               action: SnackBarAction(
@@ -204,7 +205,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final isVideo = data['callType'] != null
           ? data['callType'].toString() != 'audio'
           : _outgoingIsVideo;
-      _dismissOutgoingDialog();
+      _enteringCallFromDialog = true;
+      _dismissOutgoingDialog(keepScreenAwake: true);
       if (roomId != null && roomId.isNotEmpty && mounted) {
         _enterCallRoom(roomId, peerPersonalId: targetId, isVideoCall: isVideo);
       }
@@ -755,13 +757,18 @@ class _HomeScreenState extends State<HomeScreen> {
     ).then((_) {
       _isOutgoingDialogOpen = false;
       RingtoneService.stop();
-      RingtoneService.setKeepScreenOn(false);
+      if (!_enteringCallFromDialog) {
+        RingtoneService.setKeepScreenOn(false);
+      }
+      _enteringCallFromDialog = false;
     });
   }
 
-  void _dismissOutgoingDialog() {
+  void _dismissOutgoingDialog({bool keepScreenAwake = false}) {
     RingtoneService.stop();
-    RingtoneService.setKeepScreenOn(false);
+    if (!keepScreenAwake) {
+      RingtoneService.setKeepScreenOn(false);
+    }
     if (_isOutgoingDialogOpen && mounted) {
       _isOutgoingDialogOpen = false;
       Navigator.of(context, rootNavigator: true).pop();
@@ -849,7 +856,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (!kIsWeb) {
                   _pushCallKit.endCall(callUuid);
                 }
-                _dismissIncomingDialog();
+                _enteringCallFromDialog = true;
+                _dismissIncomingDialog(keepScreenAwake: true);
                 _callHistory.addLog(
                   id: callUuid,
                   peerId: callerId,
@@ -880,14 +888,19 @@ class _HomeScreenState extends State<HomeScreen> {
       _isIncomingDialogOpen = false;
       _incomingCallUuid = null;
       RingtoneService.stop();
-      RingtoneService.setKeepScreenOn(false);
+      if (!_enteringCallFromDialog) {
+        RingtoneService.setKeepScreenOn(false);
+      }
+      _enteringCallFromDialog = false;
     });
   }
 
-  void _dismissIncomingDialog() {
+  void _dismissIncomingDialog({bool keepScreenAwake = false}) {
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
-    RingtoneService.setKeepScreenOn(false);
+    if (!keepScreenAwake) {
+      RingtoneService.setKeepScreenOn(false);
+    }
     if (_isIncomingDialogOpen && mounted) {
       _isIncomingDialogOpen = false;
       _incomingCallUuid = null;

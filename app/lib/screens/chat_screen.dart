@@ -1,6 +1,12 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
+import '../config/webrtc_config.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/signaling_service.dart';
@@ -32,6 +38,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final SignalingService _signaling = SignalingService.instance;
   final Uuid _uuid = const Uuid();
 
+  bool _isUploading = false;
+  static const int _maxUploadBytes = 10 * 1024 * 1024; // 10 MB
+
   @override
   void initState() {
     super.initState();
@@ -62,53 +71,6 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Future<void> _showQuickSaveContactDialog() async {
-    final existing = _contacts.getById(widget.peerPersonalId);
-    final nameController = TextEditingController(text: existing?.name ?? '');
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(existing != null ? 'Edit Contact Name' : 'Save Contact'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
-            decoration: InputDecoration(
-              labelText: 'Name for ID ${widget.peerPersonalId}',
-              hintText: 'e.g. Ali, Sara',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                final name = nameController.text.trim();
-                if (name.isEmpty) return;
-                await _contacts.saveContact(
-                  personalId: widget.peerPersonalId,
-                  name: name,
-                );
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop();
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
-    );
-    nameController.dispose();
-  }
-
   void _onMessagesChanged() {
     if (!mounted) return;
     setState(() {});
@@ -122,6 +84,19 @@ class _ChatScreenState extends State<ChatScreen> {
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOut,
     );
+  }
+
+  void _showSnack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
   }
 
   Future<void> _sendMessage() async {
@@ -147,11 +122,317 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  String _guessMimeType(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.zip')) return 'application/zip';
+    if (lower.endsWith('.mp4')) return 'video/mp4';
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    return 'application/octet-stream';
+  }
+
+  Future<void> _pickAndSendAttachment() async {
+    if (_isUploading) return;
+
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+        allowMultiple: false,
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final file = result.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        _showSnack('Could not read selected file.');
+        return;
+      }
+      if (bytes.length > _maxUploadBytes) {
+        _showSnack('File is too large. Maximum size is 10 MB.');
+        return;
+      }
+
+      setState(() => _isUploading = true);
+
+      final mimeType = _guessMimeType(file.name);
+      final uploadUri = Uri.parse('${WebRtcConfig.signalingServerUrl}/api/chat/upload');
+      final response = await http.post(
+        uploadUri,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'fileName': file.name,
+          'mimeType': mimeType,
+          'base64Data': base64Encode(bytes),
+        }),
+      );
+
+      if (response.statusCode != 200) {
+        _showSnack('Upload failed (${response.statusCode}). Please try again.');
+        return;
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      if (json['ok'] != true || json['url'] == null) {
+        _showSnack('Upload failed. Please try again.');
+        return;
+      }
+
+      final caption = _inputController.text.trim();
+      if (caption.isNotEmpty) {
+        _inputController.clear();
+      }
+
+      final msg = ChatMessage(
+        id: _uuid.v4(),
+        fromId: widget.myPersonalId,
+        toId: widget.peerPersonalId,
+        text: caption,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        attachmentUrl: json['url'].toString(),
+        attachmentName: json['fileName']?.toString() ?? file.name,
+        attachmentMime: json['mimeType']?.toString() ?? mimeType,
+        attachmentSize: (json['fileSize'] as num?)?.toInt() ?? bytes.length,
+      );
+
+      await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
+      _signaling.sendMessage(
+        id: msg.id,
+        fromId: msg.fromId,
+        toId: msg.toId,
+        text: msg.text,
+        timestampMs: msg.timestampMs,
+        attachmentUrl: msg.attachmentUrl,
+        attachmentName: msg.attachmentName,
+        attachmentMime: msg.attachmentMime,
+        attachmentSize: msg.attachmentSize,
+      );
+    } catch (e) {
+      _showSnack('Could not send file: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isUploading = false);
+      }
+    }
+  }
+
+  void _openFullScreenImage(String url, String title) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            foregroundColor: Colors.white,
+            title: Text(title, overflow: TextOverflow.ellipsis),
+            actions: [
+              IconButton(
+                tooltip: 'Copy image link',
+                icon: const Icon(Icons.copy_rounded),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: url));
+                  _showSnack('Image link copied');
+                },
+              ),
+            ],
+          ),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.7,
+              maxScale: 4.5,
+              child: Image.network(
+                url,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => const Icon(
+                  Icons.broken_image_outlined,
+                  color: Colors.white54,
+                  size: 64,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatFileSize(int? bytes) {
+    if (bytes == null || bytes <= 0) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _showQuickSaveContactDialog() async {
+    final existing = _contacts.getById(widget.peerPersonalId);
+    final nameController = TextEditingController(text: existing?.name ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: Text(existing != null ? 'Edit Contact Name' : 'Save Contact'),
+          content: TextField(
+            controller: nameController,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Name for ID ${widget.peerPersonalId}',
+              hintText: 'e.g. Ali, Sara',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.whatsappGreen,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final name = nameController.text.trim();
+                if (name.isEmpty) return;
+                await _contacts.saveContact(
+                  personalId: widget.peerPersonalId,
+                  name: name,
+                );
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+    nameController.dispose();
+  }
+
   String _formatTime(int timestampMs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
     final h = dt.hour.toString().padLeft(2, '0');
     final m = dt.minute.toString().padLeft(2, '0');
     return '$h:$m';
+  }
+
+  Widget _buildAttachmentContent(
+    ChatMessage msg, {
+    required bool isDark,
+    required Color textColor,
+    required Color metaColor,
+  }) {
+    final url = msg.attachmentUrl!;
+    final name = msg.attachmentName ?? 'Attachment';
+
+    if (msg.isImageAttachment) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: GestureDetector(
+          onTap: () => _openFullScreenImage(url, name),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: 250,
+                maxHeight: 280,
+              ),
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                loadingBuilder: (context, child, progress) {
+                  if (progress == null) return child;
+                  return Container(
+                    width: 220,
+                    height: 160,
+                    color: Colors.black12,
+                    alignment: Alignment.center,
+                    child: const CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppTheme.whatsappGreen,
+                    ),
+                  );
+                },
+                errorBuilder: (_, __, ___) => Container(
+                  width: 220,
+                  height: 120,
+                  color: Colors.black12,
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.broken_image_outlined, size: 36),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Generic file card (PDF, ZIP, DOC, etc.)
+    final sizeStr = _formatFileSize(msg.attachmentSize);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: InkWell(
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: url));
+          _showSnack('Download link copied to clipboard');
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: AppTheme.emerald.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.insert_drive_file_rounded,
+                  color: AppTheme.emerald,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: textColor,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    if (sizeStr.isNotEmpty)
+                      Text(
+                        '$sizeStr • Tap to copy link',
+                        style: TextStyle(color: metaColor, fontSize: 11.5),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.download_rounded, size: 19, color: metaColor),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -250,21 +531,21 @@ class _ChatScreenState extends State<ChatScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.lock_outline_rounded,
                             size: 22,
                             color: AppTheme.emerald,
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Say hello to ID ${widget.peerPersonalId}',
+                            'Say hello to $displayName',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Send a message below or start a voice/video call above.',
+                            'Send a message, photo, or file below, or start a call above.',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
@@ -299,7 +580,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
                         child: Container(
                           margin: const EdgeInsets.symmetric(vertical: 3),
-                          padding: const EdgeInsets.fromLTRB(13, 8, 13, 6),
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
                           constraints: BoxConstraints(
                             maxWidth: MediaQuery.of(context).size.width * 0.78,
                           ),
@@ -322,14 +603,25 @@ class _ChatScreenState extends State<ChatScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              SelectableText(
-                                msg.text,
-                                style: TextStyle(
-                                  color: textColor,
-                                  fontSize: 15,
-                                  height: 1.35,
+                              if (msg.hasAttachment)
+                                _buildAttachmentContent(
+                                  msg,
+                                  isDark: isDark,
+                                  textColor: textColor,
+                                  metaColor: metaColor,
                                 ),
-                              ),
+                              if (msg.text.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                                  child: SelectableText(
+                                    msg.text,
+                                    style: TextStyle(
+                                      color: textColor,
+                                      fontSize: 15,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
                               const SizedBox(height: 3),
                               Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -360,10 +652,29 @@ class _ChatScreenState extends State<ChatScreen> {
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              padding: const EdgeInsets.fromLTRB(8, 8, 10, 10),
               color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
               child: Row(
                 children: [
+                  IconButton(
+                    tooltip: 'Attach photo or file (max 10 MB)',
+                    onPressed: _isUploading ? null : _pickAndSendAttachment,
+                    icon: _isUploading
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.whatsappGreen,
+                            ),
+                          )
+                        : Icon(
+                            Icons.attach_file_rounded,
+                            color: isDark
+                                ? AppTheme.darkSecondaryText
+                                : AppTheme.lightSecondaryText,
+                          ),
+                  ),
                   Expanded(
                     child: TextField(
                       controller: _inputController,

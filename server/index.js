@@ -19,11 +19,34 @@ const {
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const USERS_DB_PATH = path.join(__dirname, 'users.json');
 const OFFLINE_MSGS_PATH = path.join(__dirname, 'offline_messages.json');
 const MAX_PEERS_PER_ROOM = 2;
 const MAX_OFFLINE_MSGS_PER_USER = 100;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB per chat attachment
+const UPLOAD_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Auto-clean after 7 days
 const PERSONAL_ID_REGEX = /^\d{4,6}$/;
+
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+function cleanupOldUploads() {
+  try {
+    const now = Date.now();
+    for (const file of fs.readdirSync(UPLOADS_DIR)) {
+      const fullPath = path.join(UPLOADS_DIR, file);
+      const stat = fs.statSync(fullPath);
+      if (stat.isFile() && now - stat.mtimeMs > UPLOAD_RETENTION_MS) {
+        fs.unlinkSync(fullPath);
+      }
+    }
+  } catch (err) {
+    console.warn('[Uploads] Cleanup error:', err.message);
+  }
+}
+
+cleanupOldUploads();
+setInterval(cleanupOldUploads, 6 * 60 * 60 * 1000);
 
 // Initialize FCM & APNs VoIP providers gracefully (never crashes if keys are missing)
 initPushProviders();
@@ -37,7 +60,7 @@ app.use(
     methods: ['GET', 'POST', 'OPTIONS'],
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '16mb' }));
 
 // Active WebRTC rooms: roomId -> Set<socketId>
 const rooms = new Map();
@@ -205,6 +228,51 @@ app.get('/api/webrtc/ice-servers', (_req, res) => {
     iceServers: buildIceServers(),
   });
 });
+
+// Chat photo/file upload endpoint (base64 JSON, up to 10 MB, no extra npm deps)
+app.post('/api/chat/upload', (req, res) => {
+  try {
+    const rawName = String((req.body && req.body.fileName) || 'file').trim();
+    const mimeType = String((req.body && req.body.mimeType) || 'application/octet-stream').trim();
+    const base64Data = String((req.body && req.body.base64Data) || '').trim();
+
+    if (!base64Data) {
+      return res.status(400).json({ ok: false, error: 'EMPTY_FILE' });
+    }
+
+    const buffer = Buffer.from(base64Data, 'base64');
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+      return res.status(413).json({
+        ok: false,
+        error: 'FILE_TOO_LARGE',
+        message: 'Maximum file size is 10 MB.',
+      });
+    }
+
+    const safeExt = path
+      .extname(rawName)
+      .toLowerCase()
+      .replace(/[^a-z0-9.]/g, '')
+      .slice(0, 12);
+    const storedName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${safeExt}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buffer);
+
+    const fileUrl = `https://call.zymoweb.com/uploads/${encodeURIComponent(storedName)}`;
+    return res.status(200).json({
+      ok: true,
+      url: fileUrl,
+      fileName: rawName.slice(0, 180),
+      mimeType: mimeType.slice(0, 120),
+      fileSize: buffer.length,
+    });
+  } catch (err) {
+    console.error('[Uploads] Failed:', err.message);
+    return res.status(500).json({ ok: false, error: 'UPLOAD_FAILED' });
+  }
+});
+
+// Serve uploaded chat attachments
+app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
 
 // Secure automated deployment endpoint protected by DEPLOY_SECRET env var in cPanel
 function handleDeployRequest(req, res) {
@@ -490,10 +558,14 @@ io.on('connection', (socket) => {
     const fromId = String((payload && payload.fromId) || socket.data.personalId || '').trim();
     const toId = String((payload && payload.toId) || '').trim();
     const text = String((payload && payload.text) || '').trim();
+    const attachmentUrl = payload && payload.attachmentUrl ? String(payload.attachmentUrl).trim() : null;
+    const attachmentName = payload && payload.attachmentName ? String(payload.attachmentName).trim().slice(0, 180) : null;
+    const attachmentMime = payload && payload.attachmentMime ? String(payload.attachmentMime).trim().slice(0, 120) : null;
+    const attachmentSize = payload && payload.attachmentSize ? Number(payload.attachmentSize) : null;
     const id = String((payload && payload.id) || crypto.randomUUID());
     const timestampMs = Number((payload && payload.timestampMs) || Date.now());
 
-    if (!PERSONAL_ID_REGEX.test(fromId) || !PERSONAL_ID_REGEX.test(toId) || !text) {
+    if (!PERSONAL_ID_REGEX.test(fromId) || !PERSONAL_ID_REGEX.test(toId) || (!text && !attachmentUrl)) {
       if (typeof ack === 'function') ack({ ok: false, error: 'INVALID_MESSAGE' });
       return;
     }
@@ -503,6 +575,10 @@ io.on('connection', (socket) => {
       fromId,
       toId,
       text: text.slice(0, 4000),
+      attachmentUrl,
+      attachmentName,
+      attachmentMime,
+      attachmentSize,
       timestampMs,
     };
 
@@ -528,9 +604,14 @@ io.on('connection', (socket) => {
     schedulePersistOfflineMessages();
 
     if (targetProfile) {
+      const previewText =
+        msg.text ||
+        (attachmentMime && attachmentMime.startsWith('image/')
+          ? '📷 Photo'
+          : `📎 ${attachmentName || 'File'}`);
       await sendChatMessagePush(targetProfile, {
         fromId,
-        text: msg.text,
+        text: previewText,
         messageId: id,
       });
     }

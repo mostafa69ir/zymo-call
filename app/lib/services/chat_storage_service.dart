@@ -10,6 +10,10 @@ class ChatMessage {
     required this.toId,
     required this.text,
     required this.timestampMs,
+    this.attachmentUrl,
+    this.attachmentName,
+    this.attachmentMime,
+    this.attachmentSize,
   });
 
   final String id;
@@ -17,6 +21,32 @@ class ChatMessage {
   final String toId;
   final String text;
   final int timestampMs;
+  final String? attachmentUrl;
+  final String? attachmentName;
+  final String? attachmentMime;
+  final int? attachmentSize;
+
+  bool get hasAttachment =>
+      attachmentUrl != null && attachmentUrl!.isNotEmpty;
+
+  bool get isImageAttachment {
+    if (!hasAttachment) return false;
+    final mime = (attachmentMime ?? '').toLowerCase();
+    if (mime.startsWith('image/')) return true;
+    final name = (attachmentName ?? attachmentUrl ?? '').toLowerCase();
+    return name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.png') ||
+        name.endsWith('.webp') ||
+        name.endsWith('.gif');
+  }
+
+  String get previewText {
+    if (text.trim().isNotEmpty) return text;
+    if (isImageAttachment) return '📷 Photo';
+    if (hasAttachment) return '📎 ${attachmentName ?? 'File'}';
+    return '';
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -24,6 +54,10 @@ class ChatMessage {
         'toId': toId,
         'text': text,
         'timestampMs': timestampMs,
+        if (attachmentUrl != null) 'attachmentUrl': attachmentUrl,
+        if (attachmentName != null) 'attachmentName': attachmentName,
+        if (attachmentMime != null) 'attachmentMime': attachmentMime,
+        if (attachmentSize != null) 'attachmentSize': attachmentSize,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -34,6 +68,10 @@ class ChatMessage {
       text: json['text']?.toString() ?? '',
       timestampMs: (json['timestampMs'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
+      attachmentUrl: json['attachmentUrl']?.toString(),
+      attachmentName: json['attachmentName']?.toString(),
+      attachmentMime: json['attachmentMime']?.toString(),
+      attachmentSize: (json['attachmentSize'] as num?)?.toInt(),
     );
   }
 }
@@ -128,7 +166,7 @@ class ChatStorageService {
       summaries.add(
         ConversationSummary(
           peerId: entry.key,
-          lastMessage: last.text,
+          lastMessage: last.previewText,
           lastTimestampMs: last.timestampMs,
           unreadCount: _unreadCounts[entry.key] ?? 0,
           lastFromId: last.fromId,
