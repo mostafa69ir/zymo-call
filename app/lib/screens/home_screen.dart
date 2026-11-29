@@ -925,7 +925,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               }
                             },
                             decoration: InputDecoration(
-                              hintText: 'Personal ID (4–6 digits)',
+                              hintText: 'Personal ID',
                               prefixIcon: const Icon(Icons.search_rounded),
                               suffixIcon: IconButton(
                                 tooltip: 'Save to Contacts',
@@ -1009,41 +1009,44 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: [
                           Row(
                             children: [
-                              SegmentedButton<int>(
-                                segments: [
-                                  ButtonSegment<int>(
-                                    value: 0,
-                                    label: Text('Chats (${conversations.length})'),
-                                    icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
-                                  ),
-                                  ButtonSegment<int>(
-                                    value: 1,
-                                    label: Text('Contacts (${contactList.length})'),
-                                    icon: const Icon(Icons.people_outline_rounded, size: 16),
-                                  ),
-                                ],
-                                selected: {_activeTabIndex},
-                                showSelectedIcon: false,
-                                onSelectionChanged: (sel) {
-                                  setState(() => _activeTabIndex = sel.first);
-                                },
-                              ),
-                              const Spacer(),
-                              if (_activeTabIndex == 1)
-                                FilledButton.tonalIcon(
-                                  onPressed: () => _showContactDialog(),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor:
-                                        AppTheme.emerald.withValues(alpha: 0.14),
-                                    foregroundColor: AppTheme.emerald,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 8,
+                              Expanded(
+                                child: SegmentedButton<int>(
+                                  segments: [
+                                    ButtonSegment<int>(
+                                      value: 0,
+                                      label: Text(
+                                        'Chats (${conversations.length})',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                  ),
-                                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
-                                  label: const Text('Add'),
+                                    ButtonSegment<int>(
+                                      value: 1,
+                                      label: Text(
+                                        'Contacts (${contactList.length})',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                  selected: {_activeTabIndex},
+                                  showSelectedIcon: false,
+                                  onSelectionChanged: (sel) {
+                                    setState(() => _activeTabIndex = sel.first);
+                                  },
                                 ),
+                              ),
+                              if (_activeTabIndex == 1) ...[
+                                const SizedBox(width: 8),
+                                IconButton.filledTonal(
+                                  tooltip: 'Add Contact',
+                                  onPressed: () => _showContactDialog(),
+                                  style: IconButton.styleFrom(
+                                    backgroundColor:
+                                        AppTheme.emerald.withValues(alpha: 0.16),
+                                    foregroundColor: AppTheme.emerald,
+                                  ),
+                                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 20),
+                                ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: 10),
