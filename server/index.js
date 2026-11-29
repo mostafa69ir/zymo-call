@@ -1,5 +1,6 @@
 'use strict';
 
+const { exec } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -203,6 +204,72 @@ app.get('/api/webrtc/ice-servers', (_req, res) => {
   });
 });
 
+// Secure automated deployment endpoint protected by DEPLOY_SECRET env var in cPanel
+function handleDeployRequest(req, res) {
+  const configuredSecret = process.env.DEPLOY_SECRET;
+  if (!configuredSecret) {
+    return res.status(503).json({
+      ok: false,
+      error: 'DEPLOY_SECRET is not configured in cPanel environment variables.',
+    });
+  }
+
+  const providedSecret = String(
+    req.headers['x-deploy-secret'] ||
+      (req.body && req.body.secret) ||
+      (req.query && req.query.secret) ||
+      ''
+  );
+
+  const a = Buffer.from(configuredSecret, 'utf8');
+  const b = Buffer.from(providedSecret, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).json({ ok: false, error: 'Forbidden' });
+  }
+
+  const repoPath = process.env.REPO_PATH || '/home/zymowebc/repositories/zymo-call';
+  const deployDir = __dirname;
+  const cmd = [
+    `cd "${repoPath}"`,
+    'git fetch origin',
+    'git reset --hard origin/main',
+    `cp -f "${repoPath}/server/index.js" "${repoPath}/server/push_service.js" "${repoPath}/server/package.json" "${deployDir}/"`,
+    `rm -rf "${deployDir}/public"`,
+    `cp -Rf "${repoPath}/server/public" "${deployDir}/public"`,
+  ].join(' && ');
+
+  exec(cmd, { timeout: 60000 }, (err, stdout, stderr) => {
+    if (err) {
+      console.error('[Deploy] Failed:', err.message, stderr);
+      return res.status(500).json({
+        ok: false,
+        error: err.message,
+        stdout,
+        stderr,
+      });
+    }
+
+    // Trigger Phusion Passenger automatic restart without external `touch` binary
+    try {
+      const tmpDir = path.join(deployDir, 'tmp');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'restart.txt'), `${Date.now()}\n`, 'utf8');
+    } catch (restartErr) {
+      console.warn('[Deploy] Could not write tmp/restart.txt:', restartErr.message);
+    }
+
+    console.log('[Deploy] Deployment completed successfully.');
+    return res.status(200).json({
+      ok: true,
+      deployedAt: new Date().toISOString(),
+      stdout,
+    });
+  });
+}
+
+app.post('/api/deploy', handleDeployRequest);
+app.get('/api/deploy', handleDeployRequest);
+
 // Serve Flutter Web static build from ./public (disable stale cache on entrypoints)
 app.use(
   express.static(PUBLIC_DIR, {
@@ -215,7 +282,10 @@ app.use(
         base === 'flutter_service_worker.js' ||
         base === 'zymo_push_sw.js' ||
         base === 'ringtone.js' ||
-        base === 'web_push.js'
+        base === 'web_push.js' ||
+        base === 'FontManifest.json' ||
+        base.endsWith('.otf') ||
+        base.endsWith('.ttf')
       ) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       }
