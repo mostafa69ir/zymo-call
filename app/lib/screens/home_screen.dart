@@ -591,48 +591,51 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 16,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             const ZymoLogo(size: 32),
             const SizedBox(width: 10),
-            const Text(
-              'Zymo Call',
-              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.3),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Zymo Call',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: _isRegistered ? AppTheme.emerald : Colors.amber,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      _isRegistered ? 'Online' : 'Connecting...',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: _isRegistered ? AppTheme.emerald : Colors.amber.shade700,
+                        fontWeight: FontWeight.w600,
+                        height: 1.1,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ],
         ),
         actions: [
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: (_isRegistered ? AppTheme.emerald : Colors.amber)
-                  .withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _isRegistered ? AppTheme.emerald : Colors.amber,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _isRegistered ? 'Online' : 'Connecting',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: _isRegistered ? AppTheme.emerald : Colors.amber.shade700,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
           IconButton(
             tooltip: isDark ? 'Light mode' : 'Dark mode',
             onPressed: widget.onToggleTheme,
@@ -646,11 +649,12 @@ class _HomeScreenState extends State<HomeScreen> {
             },
             style: TextButton.styleFrom(
               foregroundColor: colorScheme.onSurface,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
             icon: const Icon(Icons.info_outline, size: 18),
             label: const Text('About'),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
         ],
       ),
       body: SafeArea(
@@ -821,7 +825,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               }
                             },
                             decoration: InputDecoration(
-                              hintText: 'Enter Personal ID (4–6 digits)',
+                              hintText: 'Personal ID (4–6 digits)',
                               prefixIcon: const Icon(Icons.search_rounded),
                               counterText: '',
                               errorText: _validationError,
