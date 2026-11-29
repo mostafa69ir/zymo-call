@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/chat_storage_service.dart';
+import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
@@ -51,9 +52,11 @@ class _HomeScreenState extends State<HomeScreen> {
   final SignalingService _signaling = SignalingService.instance;
   final PushCallKitService _pushCallKit = PushCallKitService.instance;
   final ChatStorageService _chatStorage = ChatStorageService.instance;
+  final ContactsService _contacts = ContactsService.instance;
   final Random _random = Random.secure();
   final Uuid _uuid = const Uuid();
 
+  int _activeTabIndex = 0; // 0 = Chats, 1 = Contacts
   String? _deviceId;
   bool _isRegistered = false;
   String? _validationError;
@@ -78,6 +81,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _chatStorage.changes.addListener(_onChatUpdated);
+    _contacts.changes.addListener(_onChatUpdated);
     _setupSignalingAndPush();
 
     if (widget.initialChatPeerId != null && !_handledInitialChat) {
@@ -141,11 +145,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (msg.fromId != widget.personalId &&
           _chatStorage.activeOpenPeerId != msg.fromId) {
+        final senderLabel = _contacts.displayNameFor(msg.fromId);
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
-              content: Text('ID ${msg.fromId}: ${msg.text}'),
+              content: Text('$senderLabel: ${msg.text}'),
               behavior: SnackBarBehavior.floating,
               duration: const Duration(seconds: 4),
               action: SnackBarAction(
@@ -289,6 +294,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _chatStorage.changes.removeListener(_onChatUpdated);
+    _contacts.changes.removeListener(_onChatUpdated);
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
@@ -380,6 +386,99 @@ class _HomeScreenState extends State<HomeScreen> {
     _showOutgoingRingingDialog(targetId, roomId, callUuid, isVideo: isVideo);
   }
 
+  Future<void> _showContactDialog({
+    String? initialId,
+    String? initialName,
+    bool lockId = false,
+  }) async {
+    final idController = TextEditingController(text: initialId ?? '');
+    final nameController = TextEditingController(text: initialName ?? '');
+    String? errorMsg;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text(initialName != null ? 'Edit Contact' : 'Add Contact'),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      autofocus: true,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Name',
+                        hintText: 'e.g. Ali, Sara',
+                        prefixIcon: Icon(Icons.person_outline_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: idController,
+                      enabled: !lockId,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: InputDecoration(
+                        labelText: 'Personal ID (4–6 digits)',
+                        hintText: 'e.g. 196900',
+                        prefixIcon: const Icon(Icons.tag_rounded),
+                        counterText: '',
+                        errorText: errorMsg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.emerald,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () async {
+                    final id = idController.text.trim();
+                    final name = nameController.text.trim();
+                    if (name.isEmpty) {
+                      setDialogState(() => errorMsg = 'Please enter a contact name.');
+                      return;
+                    }
+                    if (!UserIdentityService.isValidPersonalId(id)) {
+                      setDialogState(() => errorMsg = 'Personal ID must be 4 to 6 digits.');
+                      return;
+                    }
+                    if (id == widget.personalId) {
+                      setDialogState(() => errorMsg = 'You cannot add your own Personal ID.');
+                      return;
+                    }
+                    await _contacts.saveContact(personalId: id, name: name);
+                    if (dialogContext.mounted) {
+                      Navigator.of(dialogContext).pop();
+                    }
+                    _showSnackBar('Saved $name (ID $id) to Contacts.');
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    idController.dispose();
+    nameController.dispose();
+  }
+
   void _showOutgoingRingingDialog(
     String targetId,
     String roomId,
@@ -389,6 +488,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _isOutgoingDialogOpen = true;
     RingtoneService.setKeepScreenOn(true);
     RingtoneService.startOutgoingRingback();
+    final targetLabel = _contacts.displayNameFor(targetId);
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -400,7 +500,7 @@ class _HomeScreenState extends State<HomeScreen> {
             size: 40,
             color: colorScheme.primary,
           ),
-          title: Text('${isVideo ? 'Video' : 'Voice'} Calling ID $targetId'),
+          title: Text('${isVideo ? 'Video' : 'Voice'} Calling $targetLabel'),
           content: const Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -487,7 +587,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           title: Text('Incoming ${isVideo ? 'Video' : 'Voice'} Call'),
           content: Text(
-            'Personal ID $callerId is calling you.',
+            '${_contacts.displayNameFor(callerId)} is calling you.',
             textAlign: TextAlign.center,
             style: Theme.of(dialogContext).textTheme.titleMedium,
           ),
@@ -827,6 +927,16 @@ class _HomeScreenState extends State<HomeScreen> {
                             decoration: InputDecoration(
                               hintText: 'Personal ID (4–6 digits)',
                               prefixIcon: const Icon(Icons.search_rounded),
+                              suffixIcon: IconButton(
+                                tooltip: 'Save to Contacts',
+                                icon: const Icon(Icons.person_add_alt_1_outlined),
+                                onPressed: () {
+                                  final typed = _targetIdController.text.trim();
+                                  _showContactDialog(
+                                    initialId: typed.isNotEmpty ? typed : null,
+                                  );
+                                },
+                              ),
                               counterText: '',
                               errorText: _validationError,
                             ),
@@ -889,6 +999,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   );
 
+                  final contactList = _contacts.getAll();
+
                   final chatsCard = Card(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
@@ -897,158 +1009,317 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: [
                           Row(
                             children: [
-                              Text(
-                                'Chats',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
+                              SegmentedButton<int>(
+                                segments: [
+                                  ButtonSegment<int>(
+                                    value: 0,
+                                    label: Text('Chats (${conversations.length})'),
+                                    icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                                  ),
+                                  ButtonSegment<int>(
+                                    value: 1,
+                                    label: Text('Contacts (${contactList.length})'),
+                                    icon: const Icon(Icons.people_outline_rounded, size: 16),
+                                  ),
+                                ],
+                                selected: {_activeTabIndex},
+                                showSelectedIcon: false,
+                                onSelectionChanged: (sel) {
+                                  setState(() => _activeTabIndex = sel.first);
+                                },
                               ),
                               const Spacer(),
-                              if (conversations.isNotEmpty)
-                                Text(
-                                  '${conversations.length}',
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
+                              if (_activeTabIndex == 1)
+                                FilledButton.tonalIcon(
+                                  onPressed: () => _showContactDialog(),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor:
+                                        AppTheme.emerald.withValues(alpha: 0.14),
+                                    foregroundColor: AppTheme.emerald,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
                                   ),
+                                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                                  label: const Text('Add'),
                                 ),
                             ],
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 10),
                           const Divider(height: 1),
-                          if (conversations.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 34),
-                              child: Center(
-                                child: Column(
-                                  children: [
-                                    Icon(
-                                      Icons.forum_outlined,
-                                      size: 38,
-                                      color: colorScheme.onSurfaceVariant
-                                          .withValues(alpha: 0.5),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    Text(
-                                      'No conversations yet',
-                                      style: theme.textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Enter a Personal ID to start chatting or calling.',
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            )
-                          else
-                            ListView.separated(
-                              shrinkWrap: true,
-                              physics: const NeverScrollableScrollPhysics(),
-                              itemCount: conversations.length,
-                              separatorBuilder: (_, __) => const Divider(height: 1),
-                              itemBuilder: (context, index) {
-                                final conv = conversations[index];
-                                final avatarColor = AppTheme.avatarColorFor(conv.peerId);
-                                return ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 2,
-                                    vertical: 4,
-                                  ),
-                                  leading: CircleAvatar(
-                                    radius: 22,
-                                    backgroundColor: avatarColor.withValues(alpha: 0.16),
-                                    child: Text(
-                                      conv.peerId.length >= 2
-                                          ? conv.peerId.substring(0, 2)
-                                          : conv.peerId,
-                                      style: TextStyle(
-                                        color: avatarColor,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                  ),
-                                  title: Row(
+                          if (_activeTabIndex == 0) ...[
+                            if (conversations.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 34),
+                                child: Center(
+                                  child: Column(
                                     children: [
+                                      Icon(
+                                        Icons.forum_outlined,
+                                        size: 38,
+                                        color: colorScheme.onSurfaceVariant
+                                            .withValues(alpha: 0.5),
+                                      ),
+                                      const SizedBox(height: 10),
                                       Text(
-                                        'ID ${conv.peerId}',
-                                        style: const TextStyle(
+                                        'No conversations yet',
+                                        style: theme.textTheme.titleSmall?.copyWith(
                                           fontWeight: FontWeight.w600,
-                                          fontSize: 15,
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
+                                      const SizedBox(height: 4),
                                       Text(
-                                        _formatShortTime(conv.lastTimestampMs),
-                                        style: theme.textTheme.labelSmall?.copyWith(
-                                          color: conv.unreadCount > 0
-                                              ? AppTheme.emerald
-                                              : colorScheme.onSurfaceVariant,
-                                          fontWeight: conv.unreadCount > 0
-                                              ? FontWeight.w700
-                                              : FontWeight.normal,
+                                        'Enter a Personal ID or pick a contact to start chatting.',
+                                        textAlign: TextAlign.center,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
                                         ),
                                       ),
-                                      if (conv.unreadCount > 0) ...[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: AppTheme.emerald,
-                                            borderRadius: BorderRadius.circular(12),
-                                          ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              ListView.separated(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: conversations.length,
+                                separatorBuilder: (_, __) => const Divider(height: 1),
+                                itemBuilder: (context, index) {
+                                  final conv = conversations[index];
+                                  final avatarColor = AppTheme.avatarColorFor(conv.peerId);
+                                  final displayName = _contacts.displayNameFor(conv.peerId);
+                                  return ListTile(
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                      vertical: 4,
+                                    ),
+                                    leading: CircleAvatar(
+                                      radius: 22,
+                                      backgroundColor: avatarColor.withValues(alpha: 0.16),
+                                      child: Text(
+                                        _contacts.avatarLabelFor(conv.peerId),
+                                        style: TextStyle(
+                                          color: avatarColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ),
+                                    title: Row(
+                                      children: [
+                                        Flexible(
                                           child: Text(
-                                            '${conv.unreadCount}',
+                                            displayName,
+                                            overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 15,
                                             ),
                                           ),
                                         ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          _formatShortTime(conv.lastTimestampMs),
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: conv.unreadCount > 0
+                                                ? AppTheme.emerald
+                                                : colorScheme.onSurfaceVariant,
+                                            fontWeight: conv.unreadCount > 0
+                                                ? FontWeight.w700
+                                                : FontWeight.normal,
+                                          ),
+                                        ),
+                                        if (conv.unreadCount > 0) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppTheme.emerald,
+                                              borderRadius: BorderRadius.circular(12),
+                                            ),
+                                            child: Text(
+                                              '${conv.unreadCount}',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                  subtitle: Text(
-                                    conv.lastMessage,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: colorScheme.onSurfaceVariant,
                                     ),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: 'Voice Call',
-                                        icon: const Icon(Icons.call_outlined, size: 20),
-                                        color: AppTheme.emerald,
-                                        onPressed: () =>
-                                            _startCallTo(conv.peerId, isVideo: false),
+                                    subtitle: Text(
+                                      conv.lastMessage,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: colorScheme.onSurfaceVariant,
                                       ),
-                                      IconButton(
-                                        tooltip: 'Video Call',
-                                        icon: const Icon(Icons.videocam_outlined, size: 20),
-                                        color: AppTheme.emerald,
-                                        onPressed: () =>
-                                            _startCallTo(conv.peerId, isVideo: true),
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: 'Voice Call',
+                                          icon: const Icon(Icons.call_outlined, size: 20),
+                                          color: AppTheme.emerald,
+                                          onPressed: () =>
+                                              _startCallTo(conv.peerId, isVideo: false),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Video Call',
+                                          icon: const Icon(Icons.videocam_outlined, size: 20),
+                                          color: AppTheme.emerald,
+                                          onPressed: () =>
+                                              _startCallTo(conv.peerId, isVideo: true),
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () => _openChat(conv.peerId),
+                                  );
+                                },
+                              ),
+                          ] else ...[
+                            if (contactList.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 34),
+                                child: Center(
+                                  child: Column(
+                                    children: [
+                                      Icon(
+                                        Icons.people_outline_rounded,
+                                        size: 38,
+                                        color: colorScheme.onSurfaceVariant
+                                            .withValues(alpha: 0.5),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        'No contacts saved yet',
+                                        style: theme.textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Save friends with their Personal ID for one-tap chat and calling.',
+                                        textAlign: TextAlign.center,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 14),
+                                      FilledButton.icon(
+                                        onPressed: () => _showContactDialog(),
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: AppTheme.emerald,
+                                          foregroundColor: Colors.white,
+                                        ),
+                                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                                        label: const Text('Add Contact'),
                                       ),
                                     ],
                                   ),
-                                  onTap: () => _openChat(conv.peerId),
-                                );
-                              },
-                            ),
+                                ),
+                              )
+                            else
+                              ListView.separated(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: contactList.length,
+                                separatorBuilder: (_, __) => const Divider(height: 1),
+                                itemBuilder: (context, index) {
+                                  final contact = contactList[index];
+                                  final avatarColor =
+                                      AppTheme.avatarColorFor(contact.personalId);
+                                  return ListTile(
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                      vertical: 4,
+                                    ),
+                                    leading: CircleAvatar(
+                                      radius: 22,
+                                      backgroundColor: avatarColor.withValues(alpha: 0.16),
+                                      child: Text(
+                                        _contacts.avatarLabelFor(contact.personalId),
+                                        style: TextStyle(
+                                          color: avatarColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ),
+                                    title: Text(
+                                      contact.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      'ID ${contact.personalId}',
+                                      style: TextStyle(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: 'Voice Call',
+                                          icon: const Icon(Icons.call_outlined, size: 20),
+                                          color: AppTheme.emerald,
+                                          onPressed: () => _startCallTo(
+                                            contact.personalId,
+                                            isVideo: false,
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Video Call',
+                                          icon: const Icon(Icons.videocam_outlined, size: 20),
+                                          color: AppTheme.emerald,
+                                          onPressed: () => _startCallTo(
+                                            contact.personalId,
+                                            isVideo: true,
+                                          ),
+                                        ),
+                                        PopupMenuButton<String>(
+                                          icon: const Icon(Icons.more_vert_rounded, size: 20),
+                                          onSelected: (action) async {
+                                            if (action == 'edit') {
+                                              await _showContactDialog(
+                                                initialId: contact.personalId,
+                                                initialName: contact.name,
+                                                lockId: true,
+                                              );
+                                            } else if (action == 'delete') {
+                                              await _contacts.deleteContact(contact.personalId);
+                                              _showSnackBar('Removed ${contact.name} from Contacts.');
+                                            }
+                                          },
+                                          itemBuilder: (_) => const [
+                                            PopupMenuItem(
+                                              value: 'edit',
+                                              child: Text('Edit name'),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'delete',
+                                              child: Text('Delete'),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                    onTap: () => _openChat(contact.personalId),
+                                  );
+                                },
+                              ),
+                          ],
                         ],
                       ),
                     ),

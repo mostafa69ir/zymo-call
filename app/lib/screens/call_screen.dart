@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../config/webrtc_config.dart';
 import '../services/chat_storage_service.dart';
+import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
@@ -266,7 +267,7 @@ class _CallScreenState extends State<CallScreen> {
                           const Icon(Icons.chat_rounded, size: 20),
                           const SizedBox(width: 8),
                           Text(
-                            'Chat with ID $peerId',
+                            'Chat with ${ContactsService.instance.displayNameFor(peerId)}',
                             style: Theme.of(context)
                                 .textTheme
                                 .titleMedium
@@ -592,7 +593,8 @@ class _CallScreenState extends State<CallScreen> {
                             children: [
                               Text(
                                 widget.peerPersonalId != null
-                                    ? 'ID ${widget.peerPersonalId}'
+                                    ? ContactsService.instance
+                                        .displayNameFor(widget.peerPersonalId!)
                                     : 'Room ${widget.roomId}',
                                 style: const TextStyle(
                                   color: Colors.white,
@@ -778,16 +780,17 @@ class _CallScreenState extends State<CallScreen> {
 
   Widget _buildVoiceOrWaitingOverlay(String statusText) {
     final isVoice = !widget.isVideoCall;
-    final title = isVoice && widget.peerPersonalId != null
-        ? 'ID ${widget.peerPersonalId}'
-        : statusText;
+    final peerLabel = widget.peerPersonalId != null
+        ? ContactsService.instance.displayNameFor(widget.peerPersonalId!)
+        : null;
+    final title = isVoice && peerLabel != null ? peerLabel : statusText;
     final subtitle = _errorMessage ??
         (isVoice
             ? (_connectionState == CallConnectionState.connected
                 ? 'Voice Call • ${_formattedDuration()}'
                 : statusText)
-            : (widget.peerPersonalId != null
-                ? 'Connecting with ID ${widget.peerPersonalId}...'
+            : (peerLabel != null
+                ? 'Connecting with $peerLabel...'
                 : 'Share Room ${widget.roomId} to invite your peer.'));
 
     return Container(

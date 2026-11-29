@@ -5,6 +5,7 @@ import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_id_screen.dart';
 import 'services/chat_storage_service.dart';
+import 'services/contacts_service.dart';
 import 'services/push_callkit_service.dart';
 import 'services/ringtone_service.dart';
 import 'services/signaling_service.dart';
@@ -16,6 +17,7 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ChatStorageService.instance.ensureLoaded();
+  await ContactsService.instance.ensureLoaded();
   if (!kIsWeb) {
     await PushCallKitService.instance.initialize();
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/chat_storage_service.dart';
+import '../services/contacts_service.dart';
 import '../services/signaling_service.dart';
 import '../theme/app_theme.dart';
 
@@ -25,6 +26,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _inputController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final ChatStorageService _storage = ChatStorageService.instance;
+  final ContactsService _contacts = ContactsService.instance;
   final SignalingService _signaling = SignalingService.instance;
   final Uuid _uuid = const Uuid();
 
@@ -33,6 +35,7 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _storage.setActivePeer(widget.peerPersonalId);
     _storage.changes.addListener(_onMessagesChanged);
+    _contacts.changes.addListener(_onMessagesChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
@@ -42,9 +45,57 @@ class _ChatScreenState extends State<ChatScreen> {
       _storage.setActivePeer(null);
     }
     _storage.changes.removeListener(_onMessagesChanged);
+    _contacts.changes.removeListener(_onMessagesChanged);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _showQuickSaveContactDialog() async {
+    final existing = _contacts.getById(widget.peerPersonalId);
+    final nameController = TextEditingController(text: existing?.name ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: Text(existing != null ? 'Edit Contact Name' : 'Save Contact'),
+          content: TextField(
+            controller: nameController,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Name for ID ${widget.peerPersonalId}',
+              hintText: 'e.g. Ali, Sara',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.emerald,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final name = nameController.text.trim();
+                if (name.isEmpty) return;
+                await _contacts.saveContact(
+                  personalId: widget.peerPersonalId,
+                  name: name,
+                );
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop();
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+    nameController.dispose();
   }
 
   void _onMessagesChanged() {
@@ -99,6 +150,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final messages = _storage.messagesFor(widget.peerPersonalId);
     final avatarColor = AppTheme.avatarColorFor(widget.peerPersonalId);
     final chatBg = isDark ? AppTheme.darkChatBg : AppTheme.lightChatBg;
+    final hasSavedContact = _contacts.hasContact(widget.peerPersonalId);
+    final displayName = _contacts.displayNameFor(widget.peerPersonalId);
 
     return Scaffold(
       backgroundColor: chatBg,
@@ -110,9 +163,7 @@ class _ChatScreenState extends State<ChatScreen> {
               radius: 19,
               backgroundColor: avatarColor.withValues(alpha: 0.16),
               child: Text(
-                widget.peerPersonalId.length >= 2
-                    ? widget.peerPersonalId.substring(0, 2)
-                    : widget.peerPersonalId,
+                _contacts.avatarLabelFor(widget.peerPersonalId),
                 style: TextStyle(
                   color: avatarColor,
                   fontWeight: FontWeight.bold,
@@ -121,24 +172,37 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'ID ${widget.peerPersonalId}',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                Text(
-                  'Direct P2P Chat',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    displayName,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                ),
-              ],
+                  Text(
+                    hasSavedContact ? 'ID ${widget.peerPersonalId}' : 'Direct P2P Chat',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: hasSavedContact ? 'Edit contact name' : 'Save to Contacts',
+            icon: Icon(
+              hasSavedContact
+                  ? Icons.edit_outlined
+                  : Icons.person_add_alt_1_outlined,
+              size: 21,
+            ),
+            onPressed: _showQuickSaveContactDialog,
+          ),
           IconButton(
             tooltip: 'Video Call',
             icon: const Icon(Icons.videocam_outlined),
