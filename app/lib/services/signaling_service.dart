@@ -97,6 +97,20 @@ class SignalingService {
       debugPrint('[Signaling] Connect error: $error');
     });
 
+    // --- Dynamic STUN/TURN configuration from server ---
+    _socket!.on('ice-servers', (data) {
+      if (data is Map && data['iceServers'] is List) {
+        final parsed = (data['iceServers'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        if (parsed.isNotEmpty) {
+          WebRtcConfig.updateIceServers(parsed);
+          debugPrint('[Signaling] Updated ICE servers from backend (${parsed.length} entries)');
+        }
+      }
+    });
+
     // --- Personal ID & Direct Call events ---
     _socket!.on('user-registered', (data) {
       if (data is Map && data['personalId'] != null) {

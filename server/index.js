@@ -120,6 +120,48 @@ app.get('/api/push/vapid-public-key', (_req, res) => {
   return res.status(200).json({ ok: true, publicKey });
 });
 
+function buildIceServers() {
+  if (process.env.ICE_SERVERS_JSON) {
+    try {
+      const parsed = JSON.parse(process.env.ICE_SERVERS_JSON);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch (err) {
+      console.warn('[WebRTC] Invalid ICE_SERVERS_JSON env var:', err.message);
+    }
+  }
+
+  const servers = [
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.nextcloud.com:443' },
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+
+  // Optional TURN relay configured via cPanel env vars (critical for Symmetric NAT / restricted networks)
+  if (process.env.TURN_URLS) {
+    const urls = process.env.TURN_URLS.split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      const turnEntry = { urls };
+      if (process.env.TURN_USERNAME) turnEntry.username = process.env.TURN_USERNAME;
+      if (process.env.TURN_CREDENTIAL) turnEntry.credential = process.env.TURN_CREDENTIAL;
+      servers.push(turnEntry);
+    }
+  }
+
+  return servers;
+}
+
+app.get('/api/webrtc/ice-servers', (_req, res) => {
+  res.status(200).json({
+    ok: true,
+    iceServers: buildIceServers(),
+  });
+});
+
 // Serve Flutter Web static build from ./public
 app.use(express.static(PUBLIC_DIR));
 
@@ -193,6 +235,9 @@ function removeSocketFromCurrentRoom(socket) {
 
 io.on('connection', (socket) => {
   console.log(`[Socket] Connected: ${socket.id} (transport: ${socket.conn.transport.name})`);
+
+  // Push latest STUN/TURN configuration to every connected client dynamically
+  socket.emit('ice-servers', { iceServers: buildIceServers() });
 
   // =========================================================================
   // 1. Personal ID Registration & Direct Call Signaling

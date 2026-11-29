@@ -11,17 +11,28 @@ class WebRtcConfig {
   /// Generates a direct shareable web link that auto-fills the room ID.
   static String shareableRoomUrl(String roomId) => '$webBaseUrl/?room=$roomId';
 
-  /// Google public STUN servers for NAT traversal.
+  /// Default fallback STUN servers (includes non-Google & port-443 STUN for restricted networks).
   static const List<Map<String, dynamic>> iceServers = [
+    {'urls': 'stun:stun.cloudflare.com:3478'},
+    {'urls': 'stun:stun.nextcloud.com:443'},
     {'urls': 'stun:stun.l.google.com:19302'},
     {'urls': 'stun:stun1.l.google.com:19302'},
   ];
 
-  /// RTCPeerConnection configuration.
-  static const Map<String, dynamic> rtcConfiguration = {
-    'iceServers': iceServers,
-    'sdpSemantics': 'unified-plan',
-  };
+  /// Runtime STUN/TURN servers pushed dynamically by the signaling server.
+  static List<Map<String, dynamic>>? _dynamicIceServers;
+
+  static void updateIceServers(List<Map<String, dynamic>> servers) {
+    if (servers.isNotEmpty) {
+      _dynamicIceServers = servers;
+    }
+  }
+
+  /// Active RTCPeerConnection configuration (uses server-provided TURN/STUN when available).
+  static Map<String, dynamic> get rtcConfiguration => {
+        'iceServers': _dynamicIceServers ?? iceServers,
+        'sdpSemantics': 'unified-plan',
+      };
 
   /// Default getUserMedia constraints compatible with Android, iOS, and Web.
   static const Map<String, dynamic> mediaConstraints = {

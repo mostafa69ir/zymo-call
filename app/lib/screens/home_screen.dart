@@ -224,6 +224,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
+    RingtoneService.setKeepScreenOn(false);
     _targetIdController.dispose();
     super.dispose();
   }
@@ -282,6 +283,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showOutgoingRingingDialog(String targetId, String roomId, String callUuid) {
     _isOutgoingDialogOpen = true;
+    RingtoneService.setKeepScreenOn(true);
     RingtoneService.startOutgoingRingback();
     showDialog<void>(
       context: context,
@@ -328,11 +330,13 @@ class _HomeScreenState extends State<HomeScreen> {
     ).then((_) {
       _isOutgoingDialogOpen = false;
       RingtoneService.stop();
+      RingtoneService.setKeepScreenOn(false);
     });
   }
 
   void _dismissOutgoingDialog() {
     RingtoneService.stop();
+    RingtoneService.setKeepScreenOn(false);
     if (_isOutgoingDialogOpen && mounted) {
       _isOutgoingDialogOpen = false;
       Navigator.of(context, rootNavigator: true).pop();
@@ -350,6 +354,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isIncomingDialogOpen || !mounted) return;
     _isIncomingDialogOpen = true;
     _incomingCallUuid = callUuid;
+    RingtoneService.setKeepScreenOn(true);
     RingtoneService.startIncomingRingtone();
 
     // Auto-stop ringtone and dismiss after 30 seconds so audio never gets stuck
@@ -422,12 +427,14 @@ class _HomeScreenState extends State<HomeScreen> {
       _isIncomingDialogOpen = false;
       _incomingCallUuid = null;
       RingtoneService.stop();
+      RingtoneService.setKeepScreenOn(false);
     });
   }
 
   void _dismissIncomingDialog() {
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
+    RingtoneService.setKeepScreenOn(false);
     if (_isIncomingDialogOpen && mounted) {
       _isIncomingDialogOpen = false;
       _incomingCallUuid = null;
