@@ -50,6 +50,7 @@ self.addEventListener('push', function (event) {
       body: body,
       tag: tag,
       renotify: true,
+      silent: false,
       requireInteraction: true,
       vibrate: [300, 150, 300, 150, 300],
       data: {

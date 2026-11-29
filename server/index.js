@@ -396,6 +396,17 @@ const io = new Server(server, {
   pingInterval: 25000,
 });
 
+function clearPendingCall(roomId) {
+  const pending = pendingCalls.get(roomId);
+  if (pending && Array.isArray(pending.webPushTimers)) {
+    for (const timer of pending.webPushTimers) {
+      clearTimeout(timer);
+    }
+  }
+  pendingCalls.delete(roomId);
+  return pending;
+}
+
 function generateRoomId() {
   return String(100000 + crypto.randomInt(900000));
 }
@@ -660,14 +671,16 @@ io.on('connection', (socket) => {
       return;
     }
 
-    pendingCalls.set(roomId, {
+    const pendingEntry = {
       callerId,
       targetId,
       roomId,
       callUuid,
       callType,
+      webPushTimers: [],
       createdAt: Date.now(),
-    });
+    };
+    pendingCalls.set(roomId, pendingEntry);
 
     const targetSocket = getLiveSocket(targetProfile.socketId);
     if (targetSocket) {
@@ -698,6 +711,30 @@ io.on('connection', (socket) => {
       type: 'incoming_call',
     });
 
+    // For iOS/Web PWA users, repeat Web Push ring alert 2 more times (every 4s) until answered/cancelled
+    if (targetProfile.webPushSubscription && pushResult.webPush && pushResult.webPush.sent) {
+      for (const delayMs of [4000, 8000]) {
+        const timer = setTimeout(async () => {
+          const stillPending = pendingCalls.get(roomId);
+          if (!stillPending) return;
+          const latestProfile = users.get(targetId);
+          if (!latestProfile || getLiveSocket(latestProfile.socketId)) return;
+          if (!latestProfile.webPushSubscription) return;
+          await sendCallWakeupPush(
+            { webPushSubscription: latestProfile.webPushSubscription },
+            {
+              callerId,
+              roomId,
+              callUuid,
+              callType,
+              type: 'incoming_call',
+            }
+          );
+        }, delayMs);
+        pendingEntry.webPushTimers.push(timer);
+      }
+    }
+
     const res = {
       ok: true,
       targetId,
@@ -714,13 +751,11 @@ io.on('connection', (socket) => {
   socket.on('call-accepted', (payload) => {
     if (!payload) return;
     const roomId = String(payload.roomId || '').trim();
-    const pending = pendingCalls.get(roomId);
+    const pending = clearPendingCall(roomId);
     const callerId = String(payload.callerId || (pending && pending.callerId) || '').trim();
     const targetId = String(payload.targetId || socket.data.personalId || '').trim();
     const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
     const callType = String(payload.callType || (pending && pending.callType) || 'video');
-
-    pendingCalls.delete(roomId);
 
     const callerProfile = users.get(callerId);
     const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
@@ -739,13 +774,11 @@ io.on('connection', (socket) => {
   socket.on('call-rejected', (payload) => {
     if (!payload) return;
     const roomId = String(payload.roomId || '').trim();
-    const pending = pendingCalls.get(roomId);
+    const pending = clearPendingCall(roomId);
     const callerId = String(payload.callerId || (pending && pending.callerId) || '').trim();
     const targetId = String(payload.targetId || socket.data.personalId || '').trim();
     const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
     const reason = String(payload.reason || 'declined');
-
-    pendingCalls.delete(roomId);
 
     const callerProfile = users.get(callerId);
     const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
@@ -764,12 +797,10 @@ io.on('connection', (socket) => {
   socket.on('cancel-call', async (payload) => {
     if (!payload) return;
     const roomId = String(payload.roomId || '').trim();
-    const pending = pendingCalls.get(roomId);
+    const pending = clearPendingCall(roomId);
     const callerId = String(payload.callerId || socket.data.personalId || '').trim();
     const targetId = String(payload.targetId || (pending && pending.targetId) || '').trim();
     const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
-
-    pendingCalls.delete(roomId);
 
     const targetProfile = users.get(targetId);
     if (!targetProfile) return;
