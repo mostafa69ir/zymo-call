@@ -11,6 +11,7 @@ const { Server } = require('socket.io');
 const {
   initPushProviders,
   sendCallWakeupPush,
+  sendChatMessagePush,
   getVapidPublicKey,
   getPushStatus,
 } = require('./push_service');
@@ -18,7 +19,9 @@ const {
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const USERS_DB_PATH = path.join(__dirname, 'users.json');
+const OFFLINE_MSGS_PATH = path.join(__dirname, 'offline_messages.json');
 const MAX_PEERS_PER_ROOM = 2;
+const MAX_OFFLINE_MSGS_PER_USER = 100;
 const PERSONAL_ID_REGEX = /^\d{4,6}$/;
 
 // Initialize FCM & APNs VoIP providers gracefully (never crashes if keys are missing)
@@ -42,8 +45,45 @@ const rooms = new Map();
 // personalId -> { personalId, socketId, fcmToken, apnsVoipToken, platform, updatedAt }
 const users = new Map();
 
-// Pending ringing calls: roomId -> { callerId, targetId, callUuid, createdAt }
+// Pending ringing calls: roomId -> { callerId, targetId, callUuid, callType, createdAt }
 const pendingCalls = new Map();
+
+// Queued offline chat messages: targetPersonalId -> Array<{ id, fromId, toId, text, timestampMs }>
+const offlineMessages = new Map();
+
+function loadOfflineMessagesFromDisk() {
+  try {
+    if (!fs.existsSync(OFFLINE_MSGS_PATH)) return;
+    const raw = fs.readFileSync(OFFLINE_MSGS_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const [targetId, list] of Object.entries(parsed)) {
+        if (PERSONAL_ID_REGEX.test(targetId) && Array.isArray(list)) {
+          offlineMessages.set(targetId, list);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Chat] Could not load offline_messages.json:', err.message);
+  }
+}
+
+let persistMsgsTimer = null;
+function schedulePersistOfflineMessages() {
+  if (persistMsgsTimer) return;
+  persistMsgsTimer = setTimeout(() => {
+    persistMsgsTimer = null;
+    try {
+      const obj = {};
+      for (const [id, list] of offlineMessages.entries()) {
+        if (list.length > 0) obj[id] = list;
+      }
+      fs.writeFileSync(OFFLINE_MSGS_PATH, JSON.stringify(obj, null, 2), 'utf8');
+    } catch (err) {
+      console.error('[Chat] Failed to persist offline_messages.json:', err.message);
+    }
+  }, 500);
+}
 
 function loadUsersFromDisk() {
   try {
@@ -96,6 +136,7 @@ function schedulePersistUsers() {
 }
 
 loadUsersFromDisk();
+loadOfflineMessagesFromDisk();
 
 // Health check endpoint
 app.get('/health', (_req, res) => {
@@ -289,6 +330,69 @@ io.on('connection', (socket) => {
     const res = { ok: true, personalId };
     socket.emit('user-registered', res);
     if (typeof ack === 'function') ack(res);
+
+    // Flush any queued offline chat messages waiting for this Personal ID
+    const queued = offlineMessages.get(personalId);
+    if (queued && queued.length > 0) {
+      offlineMessages.delete(personalId);
+      schedulePersistOfflineMessages();
+      for (const msg of queued) {
+        socket.emit('new-message', msg);
+      }
+      console.log(`[Chat] Delivered ${queued.length} queued message(s) to ID ${personalId}`);
+    }
+  });
+
+  socket.on('send-message', async (payload, ack) => {
+    const fromId = String((payload && payload.fromId) || socket.data.personalId || '').trim();
+    const toId = String((payload && payload.toId) || '').trim();
+    const text = String((payload && payload.text) || '').trim();
+    const id = String((payload && payload.id) || crypto.randomUUID());
+    const timestampMs = Number((payload && payload.timestampMs) || Date.now());
+
+    if (!PERSONAL_ID_REGEX.test(fromId) || !PERSONAL_ID_REGEX.test(toId) || !text) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'INVALID_MESSAGE' });
+      return;
+    }
+
+    const msg = {
+      id,
+      fromId,
+      toId,
+      text: text.slice(0, 4000),
+      timestampMs,
+    };
+
+    const targetProfile = users.get(toId);
+    const targetSocket = targetProfile ? getLiveSocket(targetProfile.socketId) : null;
+
+    if (targetSocket) {
+      targetSocket.emit('new-message', msg);
+      if (typeof ack === 'function') ack({ ok: true, delivered: true, id });
+      return;
+    }
+
+    // Queue message for offline delivery when the recipient comes back online
+    let queue = offlineMessages.get(toId);
+    if (!queue) {
+      queue = [];
+      offlineMessages.set(toId, queue);
+    }
+    queue.push(msg);
+    if (queue.length > MAX_OFFLINE_MSGS_PER_USER) {
+      queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
+    }
+    schedulePersistOfflineMessages();
+
+    if (targetProfile) {
+      await sendChatMessagePush(targetProfile, {
+        fromId,
+        text: msg.text,
+        messageId: id,
+      });
+    }
+
+    if (typeof ack === 'function') ack({ ok: true, queued: true, id });
   });
 
   socket.on('call-user', async (payload, ack) => {
@@ -296,6 +400,7 @@ io.on('connection', (socket) => {
     const targetId = String((payload && payload.targetId) || '').trim();
     const roomId = String((payload && payload.roomId) || generateRoomId()).trim();
     const callUuid = String((payload && payload.callUuid) || crypto.randomUUID());
+    const callType = payload && payload.callType === 'audio' ? 'audio' : 'video';
 
     if (!PERSONAL_ID_REGEX.test(callerId) || !PERSONAL_ID_REGEX.test(targetId)) {
       const errRes = {
@@ -336,31 +441,36 @@ io.on('connection', (socket) => {
       targetId,
       roomId,
       callUuid,
+      callType,
       createdAt: Date.now(),
     });
 
     const targetSocket = getLiveSocket(targetProfile.socketId);
     if (targetSocket) {
-      console.log(`[Call] ${callerId} -> ${targetId} (room=${roomId}) via live Socket.io`);
+      console.log(`[Call] ${callerId} -> ${targetId} (${callType}, room=${roomId}) via live Socket.io`);
       targetSocket.emit('incoming-call', {
         callerId,
         targetId,
         roomId,
         callUuid,
+        callType,
       });
 
-      const res = { ok: true, targetId, roomId, callUuid, delivery: 'socket' };
+      const res = { ok: true, targetId, roomId, callUuid, callType, delivery: 'socket' };
       socket.emit('call-ringing', res);
       if (typeof ack === 'function') ack(res);
       return;
     }
 
-    // Target is offline or backgrounded: wake up via FCM (Android) and/or APNs VoIP (iOS)
-    console.log(`[Call] ${callerId} -> ${targetId} (room=${roomId}) offline — dispatching push wake-up`);
+    // Target is offline or backgrounded: wake up via FCM (Android) and/or APNs VoIP (iOS) / Web Push
+    console.log(
+      `[Call] ${callerId} -> ${targetId} (${callType}, room=${roomId}) offline — dispatching push wake-up`
+    );
     const pushResult = await sendCallWakeupPush(targetProfile, {
       callerId,
       roomId,
       callUuid,
+      callType,
       type: 'incoming_call',
     });
 
@@ -369,6 +479,7 @@ io.on('connection', (socket) => {
       targetId,
       roomId,
       callUuid,
+      callType,
       delivery: 'push',
       pushResult,
     };
@@ -383,6 +494,7 @@ io.on('connection', (socket) => {
     const callerId = String(payload.callerId || (pending && pending.callerId) || '').trim();
     const targetId = String(payload.targetId || socket.data.personalId || '').trim();
     const callUuid = String(payload.callUuid || (pending && pending.callUuid) || '');
+    const callType = String(payload.callType || (pending && pending.callType) || 'video');
 
     pendingCalls.delete(roomId);
 
@@ -394,9 +506,10 @@ io.on('connection', (socket) => {
         targetId,
         roomId,
         callUuid,
+        callType,
       });
     }
-    console.log(`[Call] Accepted by ${targetId} for caller ${callerId} (room=${roomId})`);
+    console.log(`[Call] Accepted by ${targetId} for caller ${callerId} (${callType}, room=${roomId})`);
   });
 
   socket.on('call-rejected', (payload) => {

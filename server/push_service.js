@@ -152,7 +152,14 @@ function initWebPush() {
 /**
  * Sends a high-priority data-only FCM push to wake Android devices and trigger CallKit.
  */
-async function sendAndroidFcmCallPush({ fcmToken, callerId, roomId, callUuid, type = 'incoming_call' }) {
+async function sendAndroidFcmCallPush({
+  fcmToken,
+  callerId,
+  roomId,
+  callUuid,
+  callType = 'video',
+  type = 'incoming_call',
+}) {
   if (!fcmToken) {
     return { sent: false, reason: 'NO_FCM_TOKEN' };
   }
@@ -172,6 +179,7 @@ async function sendAndroidFcmCallPush({ fcmToken, callerId, roomId, callUuid, ty
       callerId: String(callerId),
       roomId: String(roomId),
       callUuid: String(callUuid),
+      callType: String(callType),
       timestamp: String(Date.now()),
     },
   };
@@ -189,7 +197,14 @@ async function sendAndroidFcmCallPush({ fcmToken, callerId, roomId, callUuid, ty
 /**
  * Sends an Apple PushKit VoIP notification over HTTP/2 APNs to wake iOS native apps.
  */
-async function sendIosVoipCallPush({ apnsVoipToken, callerId, roomId, callUuid, type = 'incoming_call' }) {
+async function sendIosVoipCallPush({
+  apnsVoipToken,
+  callerId,
+  roomId,
+  callUuid,
+  callType = 'video',
+  type = 'incoming_call',
+}) {
   if (!apnsVoipToken) {
     return { sent: false, reason: 'NO_APNS_VOIP_TOKEN' };
   }
@@ -210,9 +225,10 @@ async function sendIosVoipCallPush({ apnsVoipToken, callerId, roomId, callUuid, 
       callUuid,
       callerId: String(callerId),
       roomId: String(roomId),
+      callType: String(callType),
       nameCaller: `ID ${callerId}`,
       handle: String(callerId),
-      isVideo: true,
+      isVideo: callType !== 'audio',
     };
 
     const result = await apnProvider.send(notification, apnsVoipToken);
@@ -239,6 +255,7 @@ async function sendWebPushCallNotification({
   callerId,
   roomId,
   callUuid,
+  callType = 'video',
   type = 'incoming_call',
 }) {
   if (!webPushSubscription || !webPushSubscription.endpoint) {
@@ -249,19 +266,21 @@ async function sendWebPushCallNotification({
     return { sent: false, reason: 'WEB_PUSH_NOT_CONFIGURED' };
   }
 
+  const label = callType === 'audio' ? 'Voice Call' : 'Video Call';
   const payload = JSON.stringify({
     type: String(type),
     callerId: String(callerId),
     roomId: String(roomId),
     callUuid: String(callUuid),
-    title: type === 'call_cancelled' ? 'Missed Call' : 'Incoming Video Call',
+    callType: String(callType),
+    title: type === 'call_cancelled' ? 'Missed Call' : `Incoming ${label}`,
     body:
       type === 'call_cancelled'
         ? `Personal ID ${callerId} cancelled the call.`
         : `Personal ID ${callerId} is calling you. Tap to answer.`,
     url: `https://call.zymoweb.com/?room=${encodeURIComponent(roomId)}&caller=${encodeURIComponent(
       callerId
-    )}&callUuid=${encodeURIComponent(callUuid)}&autojoin=1`,
+    )}&callUuid=${encodeURIComponent(callUuid)}&callType=${encodeURIComponent(callType)}&autojoin=1`,
   });
 
   try {
@@ -280,7 +299,10 @@ async function sendWebPushCallNotification({
 /**
  * Dispatches wake-up push notifications based on the target user's registered tokens.
  */
-async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, type = 'incoming_call' }) {
+async function sendCallWakeupPush(
+  targetProfile,
+  { callerId, roomId, callUuid, callType = 'video', type = 'incoming_call' }
+) {
   const results = {};
 
   if (targetProfile.fcmToken) {
@@ -289,6 +311,7 @@ async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, t
       callerId,
       roomId,
       callUuid,
+      callType,
       type,
     });
   }
@@ -299,6 +322,7 @@ async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, t
       callerId,
       roomId,
       callUuid,
+      callType,
       type,
     });
   }
@@ -309,8 +333,64 @@ async function sendCallWakeupPush(targetProfile, { callerId, roomId, callUuid, t
       callerId,
       roomId,
       callUuid,
+      callType,
       type,
     });
+  }
+
+  return results;
+}
+
+/**
+ * Dispatches a lightweight push notification when a direct chat message arrives
+ * for an offline user (FCM for Android, Web Push for iOS PWA / desktop browsers).
+ */
+async function sendChatMessagePush(targetProfile, { fromId, text, messageId }) {
+  const preview = String(text || '').slice(0, 120);
+  const results = {};
+
+  if (targetProfile.fcmToken && fcmEnabled && firebaseAdmin) {
+    try {
+      const msgId = await firebaseAdmin.messaging().send({
+        token: targetProfile.fcmToken,
+        notification: {
+          title: `Message from ID ${fromId}`,
+          body: preview,
+        },
+        android: {
+          priority: 'high',
+        },
+        data: {
+          type: 'chat_message',
+          fromId: String(fromId),
+          messageId: String(messageId),
+          text: preview,
+        },
+      });
+      results.fcm = { sent: true, messageId: msgId };
+    } catch (err) {
+      results.fcm = { sent: false, reason: err.code || err.message };
+    }
+  }
+
+  if (targetProfile.webPushSubscription && webPushEnabled && webpush) {
+    try {
+      await webpush.sendNotification(
+        targetProfile.webPushSubscription,
+        JSON.stringify({
+          type: 'chat_message',
+          fromId: String(fromId),
+          messageId: String(messageId),
+          title: `Message from ID ${fromId}`,
+          body: preview,
+          url: `https://call.zymoweb.com/?chat=${encodeURIComponent(fromId)}`,
+        }),
+        { TTL: 3600, urgency: 'normal' }
+      );
+      results.webPush = { sent: true };
+    } catch (err) {
+      results.webPush = { sent: false, reason: String(err.statusCode || err.message) };
+    }
   }
 
   return results;
@@ -322,6 +402,7 @@ module.exports = {
   sendIosVoipCallPush,
   sendWebPushCallNotification,
   sendCallWakeupPush,
+  sendChatMessagePush,
   getVapidPublicKey: () => vapidPublicKey,
   getPushStatus: () => ({
     fcmEnabled,

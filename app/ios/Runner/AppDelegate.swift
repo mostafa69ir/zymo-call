@@ -87,6 +87,8 @@ import flutter_callkit_incoming
     let callUuid = (dict["callUuid"] as? String) ?? (dict["id"] as? String) ?? UUID().uuidString
     let callerId = (dict["callerId"] as? String) ?? (dict["handle"] as? String) ?? "Unknown"
     let roomId = (dict["roomId"] as? String) ?? ""
+    let callType = (dict["callType"] as? String) ?? "video"
+    let isVideo = callType != "audio"
     let pushType = (dict["type"] as? String) ?? "incoming_call"
 
     if pushType == "call_cancelled" {
@@ -94,7 +96,7 @@ import flutter_callkit_incoming
         id: callUuid,
         nameCaller: "ID \(callerId)",
         handle: callerId,
-        type: 1
+        type: isVideo ? 1 : 0
       )
       SwiftFlutterCallkitIncomingPlugin.sharedInstance?.endCall(endData)
       completion()
@@ -105,14 +107,15 @@ import flutter_callkit_incoming
       id: callUuid,
       nameCaller: "ID \(callerId)",
       handle: callerId,
-      type: 1
+      type: isVideo ? 1 : 0
     )
     data.extra = [
       "callUuid": callUuid,
       "callerId": callerId,
       "roomId": roomId,
+      "callType": callType,
     ]
-    data.supportsVideo = true
+    data.supportsVideo = isVideo
 
     SwiftFlutterCallkitIncomingPlugin.sharedInstance?.showCallkitIncoming(
       data,

@@ -1,0 +1,14 @@
+/// Application metadata displayed in the About screen and headers.
+class AppInfo {
+  AppInfo._();
+
+  static const String appName = 'Zymo Call';
+  static const String version = '2.1.0';
+  static const String buildNumber = '2';
+  static const String fullVersion = 'v$version ($buildNumber)';
+  static const String developerNameFa = 'مصطفی خادم حسینی';
+  static const String developerNameEn = 'Mostafa Khadem Hosseini';
+  static const String website = 'https://zymoweb.com';
+  static const String callPortal = 'https://call.zymoweb.com';
+  static const String email = 'info@zymoweb.com';
+}

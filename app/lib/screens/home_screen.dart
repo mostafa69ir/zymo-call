@@ -6,12 +6,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
+import '../services/chat_storage_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
+import 'about_screen.dart';
 import 'call_screen.dart';
+import 'chat_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -20,6 +23,8 @@ class HomeScreen extends StatefulWidget {
     this.initialRoomId,
     this.initialCallerId,
     this.initialCallUuid,
+    this.initialIsVideoCall = true,
+    this.initialChatPeerId,
     this.autoJoinFromNotification = false,
     required this.themeMode,
     required this.onToggleTheme,
@@ -29,6 +34,8 @@ class HomeScreen extends StatefulWidget {
   final String? initialRoomId;
   final String? initialCallerId;
   final String? initialCallUuid;
+  final bool initialIsVideoCall;
+  final String? initialChatPeerId;
   final bool autoJoinFromNotification;
   final ThemeMode themeMode;
   final VoidCallback onToggleTheme;
@@ -41,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _targetIdController = TextEditingController();
   final SignalingService _signaling = SignalingService.instance;
   final PushCallKitService _pushCallKit = PushCallKitService.instance;
+  final ChatStorageService _chatStorage = ChatStorageService.instance;
   final Random _random = Random.secure();
   final Uuid _uuid = const Uuid();
 
@@ -49,14 +57,16 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _webPushActive = false;
   bool _enablingWebPush = false;
   bool _handledAutoJoin = false;
+  bool _handledInitialChat = false;
 
   // Track active outgoing ringing call
   String? _outgoingTargetId;
   String? _outgoingRoomId;
   String? _outgoingCallUuid;
+  bool _outgoingIsVideo = true;
   bool _isOutgoingDialogOpen = false;
 
-  // Track active incoming call dialog (shown in-app on Web, Android, Chromebook & iOS)
+  // Track active incoming call dialog
   String? _incomingCallUuid;
   bool _isIncomingDialogOpen = false;
   Timer? _incomingRingTimeout;
@@ -64,7 +74,21 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _chatStorage.changes.addListener(_onChatUpdated);
     _setupSignalingAndPush();
+
+    if (widget.initialChatPeerId != null && !_handledInitialChat) {
+      _handledInitialChat = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _openChat(widget.initialChatPeerId!);
+        }
+      });
+    }
+  }
+
+  void _onChatUpdated() {
+    if (mounted) setState(() {});
   }
 
   void _setupSignalingAndPush() {
@@ -89,6 +113,7 @@ class _HomeScreenState extends State<HomeScreen> {
             targetId: widget.personalId,
             roomId: widget.initialRoomId!,
             callUuid: widget.initialCallUuid ?? '',
+            callType: widget.initialIsVideoCall ? 'video' : 'audio',
           );
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -96,9 +121,36 @@ class _HomeScreenState extends State<HomeScreen> {
             _enterCallRoom(
               widget.initialRoomId!,
               peerPersonalId: widget.initialCallerId,
+              isVideoCall: widget.initialIsVideoCall,
             );
           }
         });
+      }
+    };
+
+    _signaling.onNewMessage = (data) async {
+      final msg = ChatMessage.fromJson(data);
+      final added = await _chatStorage.addMessage(
+        msg,
+        myPersonalId: widget.personalId,
+      );
+      if (!added || !mounted) return;
+
+      if (msg.fromId != widget.personalId &&
+          _chatStorage.activeOpenPeerId != msg.fromId) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('ID ${msg.fromId}: ${msg.text}'),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 4),
+              action: SnackBarAction(
+                label: 'Open',
+                onPressed: () => _openChat(msg.fromId),
+              ),
+            ),
+          );
       }
     };
 
@@ -106,14 +158,14 @@ class _HomeScreenState extends State<HomeScreen> {
       final callerId = data['callerId']?.toString() ?? 'Unknown';
       final roomId = data['roomId']?.toString() ?? '';
       final callUuid = data['callUuid']?.toString() ?? _uuid.v4();
+      final isVideo = data['callType']?.toString() != 'audio';
       if (roomId.isEmpty) return;
 
-      // Always show the in-app incoming call dialog when the app is open
-      // (essential on Chromebook where system notifications auto-hide after a few seconds)
       _showIncomingCallDialog(
         callerId: callerId,
         roomId: roomId,
         callUuid: callUuid,
+        isVideo: isVideo,
       );
 
       if (!kIsWeb) {
@@ -121,6 +173,7 @@ class _HomeScreenState extends State<HomeScreen> {
           callUuid: callUuid,
           callerId: callerId,
           roomId: roomId,
+          isVideo: isVideo,
         );
       }
     };
@@ -128,9 +181,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _signaling.onCallAccepted = (data) {
       final roomId = data['roomId']?.toString() ?? _outgoingRoomId;
       final targetId = data['targetId']?.toString() ?? _outgoingTargetId;
+      final isVideo = data['callType'] != null
+          ? data['callType'].toString() != 'audio'
+          : _outgoingIsVideo;
       _dismissOutgoingDialog();
       if (roomId != null && roomId.isNotEmpty && mounted) {
-        _enterCallRoom(roomId, peerPersonalId: targetId);
+        _enterCallRoom(roomId, peerPersonalId: targetId, isVideoCall: isVideo);
       }
     };
 
@@ -196,7 +252,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     if (subscription != null) {
       _registerWithServer(webPushSubscription: subscription);
-      _showSnackBar('Background call notifications enabled!');
+      _showSnackBar('Background alerts enabled!');
     } else {
       _showSnackBar(
         WebPushService.permission == 'denied'
@@ -222,6 +278,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _chatStorage.changes.removeListener(_onChatUpdated);
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
@@ -247,41 +304,78 @@ class _HomeScreenState extends State<HomeScreen> {
     _showSnackBar('Your Personal ID (${widget.personalId}) copied to clipboard');
   }
 
-  void _handleStartCall() {
+  String? _validateTargetInput() {
     final targetId = _targetIdController.text.trim();
     if (!UserIdentityService.isValidPersonalId(targetId)) {
       setState(() {
-        _validationError = 'Enter a valid 4 to 6 digit Recipient Personal ID.';
+        _validationError = 'Enter a valid 4 to 6 digit Personal ID.';
       });
-      return;
+      return null;
     }
     if (targetId == widget.personalId) {
       setState(() {
-        _validationError = 'You cannot call your own Personal ID.';
+        _validationError = 'You cannot message or call your own Personal ID.';
       });
-      return;
+      return null;
     }
-
     setState(() => _validationError = null);
+    return targetId;
+  }
 
+  void _handleOpenChatFromInput() {
+    final targetId = _validateTargetInput();
+    if (targetId != null) {
+      _openChat(targetId);
+    }
+  }
+
+  void _openChat(String peerId) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          myPersonalId: widget.personalId,
+          peerPersonalId: peerId,
+          onStartCall: (targetId, {required bool isVideo}) {
+            _startCallTo(targetId, isVideo: isVideo);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _handleStartCallFromInput({required bool isVideo}) {
+    final targetId = _validateTargetInput();
+    if (targetId != null) {
+      _startCallTo(targetId, isVideo: isVideo);
+    }
+  }
+
+  void _startCallTo(String targetId, {required bool isVideo}) {
     final roomId = (100000 + _random.nextInt(900000)).toString();
     final callUuid = _uuid.v4();
 
     _outgoingTargetId = targetId;
     _outgoingRoomId = roomId;
     _outgoingCallUuid = callUuid;
+    _outgoingIsVideo = isVideo;
 
     _signaling.callUser(
       callerId: widget.personalId,
       targetId: targetId,
       roomId: roomId,
       callUuid: callUuid,
+      callType: isVideo ? 'video' : 'audio',
     );
 
-    _showOutgoingRingingDialog(targetId, roomId, callUuid);
+    _showOutgoingRingingDialog(targetId, roomId, callUuid, isVideo: isVideo);
   }
 
-  void _showOutgoingRingingDialog(String targetId, String roomId, String callUuid) {
+  void _showOutgoingRingingDialog(
+    String targetId,
+    String roomId,
+    String callUuid, {
+    required bool isVideo,
+  }) {
     _isOutgoingDialogOpen = true;
     RingtoneService.setKeepScreenOn(true);
     RingtoneService.startOutgoingRingback();
@@ -291,8 +385,12 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (dialogContext) {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          icon: Icon(Icons.ring_volume_rounded, size: 40, color: colorScheme.primary),
-          title: Text('Calling ID $targetId'),
+          icon: Icon(
+            isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+            size: 40,
+            color: colorScheme.primary,
+          ),
+          title: Text('${isVideo ? 'Video' : 'Voice'} Calling ID $targetId'),
           content: const Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -350,6 +448,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String callerId,
     required String roomId,
     required String callUuid,
+    required bool isVideo,
   }) {
     if (_isIncomingDialogOpen || !mounted) return;
     _isIncomingDialogOpen = true;
@@ -357,7 +456,6 @@ class _HomeScreenState extends State<HomeScreen> {
     RingtoneService.setKeepScreenOn(true);
     RingtoneService.startIncomingRingtone();
 
-    // Auto-stop ringtone and dismiss after 30 seconds so audio never gets stuck
     _incomingRingTimeout?.cancel();
     _incomingRingTimeout = Timer(const Duration(seconds: 30), () {
       if (!kIsWeb) {
@@ -372,8 +470,12 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (dialogContext) {
         final colorScheme = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          icon: Icon(Icons.video_call_rounded, size: 42, color: colorScheme.primary),
-          title: const Text('Incoming Video Call'),
+          icon: Icon(
+            isVideo ? Icons.video_call_rounded : Icons.phone_in_talk_rounded,
+            size: 42,
+            color: colorScheme.primary,
+          ),
+          title: Text('Incoming ${isVideo ? 'Video' : 'Voice'} Call'),
           content: Text(
             'Personal ID $callerId is calling you.',
             textAlign: TextAlign.center,
@@ -413,10 +515,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   targetId: widget.personalId,
                   roomId: roomId,
                   callUuid: callUuid,
+                  callType: isVideo ? 'video' : 'audio',
                 );
-                _enterCallRoom(roomId, peerPersonalId: callerId);
+                _enterCallRoom(
+                  roomId,
+                  peerPersonalId: callerId,
+                  isVideoCall: isVideo,
+                );
               },
-              icon: const Icon(Icons.videocam_rounded),
+              icon: Icon(isVideo ? Icons.videocam_rounded : Icons.call_rounded),
               label: const Text('Accept'),
             ),
           ],
@@ -442,15 +549,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _enterCallRoom(String roomId, {String? peerPersonalId}) {
+  void _enterCallRoom(
+    String roomId, {
+    String? peerPersonalId,
+    bool isVideoCall = true,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => CallScreen(
           roomId: roomId,
           peerPersonalId: peerPersonalId,
+          isVideoCall: isVideoCall,
         ),
       ),
     );
+  }
+
+  String _formatShortTime(int timestampMs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
   }
 
   @override
@@ -458,20 +577,21 @@ class _HomeScreenState extends State<HomeScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final conversations = _chatStorage.getSummaries();
 
     return Scaffold(
       appBar: AppBar(
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.videocam_rounded, color: colorScheme.primary),
+            Icon(Icons.forum_rounded, color: colorScheme.primary),
             const SizedBox(width: 8),
             const Text('Zymo Call'),
           ],
         ),
         actions: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Chip(
               avatar: Icon(
                 Icons.circle,
@@ -490,28 +610,37 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: widget.onToggleTheme,
             icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
           ),
-          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'About / درباره ما',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AboutScreen()),
+              );
+            },
+            icon: const Icon(Icons.info_outline_rounded),
+          ),
+          const SizedBox(width: 4),
         ],
       ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 860),
+              constraints: const BoxConstraints(maxWidth: 900),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= 720;
+                  final isWide = constraints.maxWidth >= 740;
 
                   final personalIdCard = Card(
                     elevation: 0,
                     color: colorScheme.primaryContainer.withValues(alpha: 0.45),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
+                      borderRadius: BorderRadius.circular(22),
                       side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.25)),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -527,15 +656,15 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 12),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               SelectableText(
                                 widget.personalId,
-                                style: theme.textTheme.displaySmall?.copyWith(
+                                style: theme.textTheme.headlineLarge?.copyWith(
                                   fontWeight: FontWeight.bold,
-                                  letterSpacing: 6,
+                                  letterSpacing: 5,
                                   color: colorScheme.onPrimaryContainer,
                                 ),
                               ),
@@ -546,17 +675,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            kIsWeb
-                                ? 'Share this permanent ID. Enable background alerts to receive call notifications even when this app is closed.'
-                                : 'Share this permanent ID. Incoming calls will ring your phone even when the app is closed.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
                           if (kIsWeb) ...[
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 12),
                             if (_webPushActive)
                               Row(
                                 children: [
@@ -568,7 +688,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
-                                      'Background call alerts active',
+                                      'Background alerts active',
                                       style: theme.textTheme.labelLarge?.copyWith(
                                         color: Colors.green,
                                       ),
@@ -593,7 +713,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        'iPhone: Tap Share → Add to Home Screen, then open from Home Screen to enable background call alerts.',
+                                        'iPhone: Tap Share → Add to Home Screen to enable background alerts.',
                                         style: theme.textTheme.bodySmall,
                                       ),
                                     ),
@@ -607,14 +727,17 @@ class _HomeScreenState extends State<HomeScreen> {
                                 label: Text(
                                   _enablingWebPush
                                       ? 'Enabling Alerts...'
-                                      : 'Enable Background Call Alerts',
+                                      : 'Enable Background Alerts',
                                 ),
                               ),
                           ],
                           if (kIsWeb && widget.initialRoomId != null) ...[
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 12),
                             OutlinedButton.icon(
-                              onPressed: () => _enterCallRoom(widget.initialRoomId!),
+                              onPressed: () => _enterCallRoom(
+                                widget.initialRoomId!,
+                                isVideoCall: widget.initialIsVideoCall,
+                              ),
                               icon: const Icon(Icons.link_rounded),
                               label: Text('Join Invite Room ${widget.initialRoomId}'),
                             ),
@@ -624,31 +747,24 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   );
 
-                  final callCard = Card(
+                  final connectCard = Card(
                     elevation: 0,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
+                      borderRadius: BorderRadius.circular(22),
                       side: BorderSide(color: colorScheme.outlineVariant),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
-                            'Make a Direct Call',
+                            'New Message or Call',
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Enter the recipient\'s 4 to 6 digit Personal ID to ring their device.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 14),
                           TextField(
                             controller: _targetIdController,
                             keyboardType: TextInputType.number,
@@ -660,7 +776,6 @@ class _HomeScreenState extends State<HomeScreen> {
                                 setState(() => _validationError = null);
                               }
                             },
-                            onSubmitted: (_) => _handleStartCall(),
                             decoration: InputDecoration(
                               labelText: 'Recipient Personal ID',
                               hintText: 'e.g. 482910',
@@ -669,33 +784,197 @@ class _HomeScreenState extends State<HomeScreen> {
                               errorText: _validationError,
                             ),
                           ),
-                          const SizedBox(height: 16),
-                          FilledButton.icon(
-                            onPressed: _handleStartCall,
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: _handleOpenChatFromInput,
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.chat_rounded, size: 18),
+                                  label: const Text('Chat'),
+                                ),
                               ),
-                            ),
-                            icon: const Icon(Icons.videocam_rounded),
-                            label: const Text(
-                              'Call',
-                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                            ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  onPressed: () =>
+                                      _handleStartCallFromInput(isVideo: false),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.call_rounded, size: 18),
+                                  label: const Text('Voice'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: () =>
+                                      _handleStartCallFromInput(isVideo: true),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.videocam_rounded, size: 18),
+                                  label: const Text('Video'),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
                   );
 
+                  final recentChatsCard = Card(
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(22),
+                      side: BorderSide(color: colorScheme.outlineVariant),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                            child: Row(
+                              children: [
+                                Icon(Icons.chat_bubble_rounded,
+                                    size: 20, color: colorScheme.primary),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Recent Chats',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Divider(),
+                          if (conversations.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 24),
+                              child: Center(
+                                child: Text(
+                                  'No conversations yet. Enter a Personal ID above to chat or call.',
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            ListView.separated(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: conversations.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1),
+                              itemBuilder: (context, index) {
+                                final conv = conversations[index];
+                                return ListTile(
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                                  leading: CircleAvatar(
+                                    backgroundColor: colorScheme.primaryContainer,
+                                    child: Icon(
+                                      Icons.person_rounded,
+                                      color: colorScheme.primary,
+                                    ),
+                                  ),
+                                  title: Row(
+                                    children: [
+                                      Text(
+                                        'ID ${conv.peerId}',
+                                        style: const TextStyle(fontWeight: FontWeight.w600),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        _formatShortTime(conv.lastTimestampMs),
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      if (conv.unreadCount > 0) ...[
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colorScheme.primary,
+                                            borderRadius: BorderRadius.circular(12),
+                                          ),
+                                          child: Text(
+                                            '${conv.unreadCount}',
+                                            style: TextStyle(
+                                              color: colorScheme.onPrimary,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  subtitle: Text(
+                                    conv.lastMessage,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: 'Voice Call',
+                                        icon: const Icon(Icons.call_rounded, size: 20),
+                                        onPressed: () =>
+                                            _startCallTo(conv.peerId, isVideo: false),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Video Call',
+                                        icon: const Icon(Icons.videocam_rounded, size: 20),
+                                        onPressed: () =>
+                                            _startCallTo(conv.peerId, isVideo: true),
+                                      ),
+                                    ],
+                                  ),
+                                  onTap: () => _openChat(conv.peerId),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+
                   if (isWide) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    return Column(
                       children: [
-                        Expanded(flex: 5, child: personalIdCard),
-                        const SizedBox(width: 28),
-                        Expanded(flex: 5, child: callCard),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 5, child: personalIdCard),
+                            const SizedBox(width: 20),
+                            Expanded(flex: 5, child: connectCard),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        recentChatsCard,
                       ],
                     );
                   }
@@ -704,8 +983,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       personalIdCard,
-                      const SizedBox(height: 20),
-                      callCard,
+                      const SizedBox(height: 16),
+                      connectCard,
+                      const SizedBox(height: 16),
+                      recentChatsCard,
                     ],
                   );
                 },

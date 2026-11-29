@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:uuid/uuid.dart';
 
 import '../config/webrtc_config.dart';
+import '../services/chat_storage_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
@@ -17,10 +19,12 @@ class CallScreen extends StatefulWidget {
     super.key,
     required this.roomId,
     this.peerPersonalId,
+    this.isVideoCall = true,
   });
 
   final String roomId;
   final String? peerPersonalId;
+  final bool isVideoCall;
 
   @override
   State<CallScreen> createState() => _CallScreenState();
@@ -28,7 +32,9 @@ class CallScreen extends StatefulWidget {
 
 class _CallScreenState extends State<CallScreen> {
   final SignalingService _signaling = SignalingService.instance;
+  final ChatStorageService _chatStorage = ChatStorageService.instance;
   final WebRtcService _webrtc = WebRtcService();
+  final Uuid _uuid = const Uuid();
 
   CallConnectionState _connectionState = CallConnectionState.initializing;
   String? _errorMessage;
@@ -37,7 +43,11 @@ class _CallScreenState extends State<CallScreen> {
   bool _wasConnected = false;
   Timer? _disconnectCloseTimer;
 
-  // Draggable local PiP position
+  // Live call duration timer
+  Timer? _durationTimer;
+  int _elapsedSeconds = 0;
+
+  // Draggable local PiP position (video calls only)
   Offset? _pipOffset;
   static const double _pipWidth = 128;
   static const double _pipHeight = 180;
@@ -47,13 +57,18 @@ class _CallScreenState extends State<CallScreen> {
     super.initState();
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(true);
+    _chatStorage.changes.addListener(_onChatUpdated);
     _startCallSession();
+  }
+
+  void _onChatUpdated() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _startCallSession() async {
     try {
       await _webrtc.initialize();
-      await _webrtc.openLocalMedia();
+      await _webrtc.openLocalMedia(isVideoCall: widget.isVideoCall);
 
       if (!mounted) return;
       setState(() {});
@@ -76,6 +91,21 @@ class _CallScreenState extends State<CallScreen> {
     }
   }
 
+  void _startDurationTimer() {
+    if (_durationTimer != null) return;
+    _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        setState(() => _elapsedSeconds++);
+      }
+    });
+  }
+
+  String _formattedDuration() {
+    final mins = (_elapsedSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (_elapsedSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
   void _wireCallbacks() {
     _webrtc.onLocalIceCandidate = (candidate) {
       _signaling.sendIceCandidate(widget.roomId, candidate);
@@ -86,6 +116,7 @@ class _CallScreenState extends State<CallScreen> {
       if (state == CallConnectionState.connected) {
         _wasConnected = true;
         _disconnectCloseTimer?.cancel();
+        _startDurationTimer();
       } else if (state == CallConnectionState.peerDisconnected && _wasConnected) {
         _disconnectCloseTimer?.cancel();
         _disconnectCloseTimer = Timer(const Duration(seconds: 2), () {
@@ -107,7 +138,7 @@ class _CallScreenState extends State<CallScreen> {
       if (isInitiator) {
         setState(() => _connectionState = CallConnectionState.connecting);
         try {
-          final offer = await _webrtc.createOffer();
+          final offer = await _webrtc.createOffer(isVideoCall: widget.isVideoCall);
           _signaling.sendOffer(roomId, offer);
         } catch (e) {
           if (!mounted) return;
@@ -138,7 +169,10 @@ class _CallScreenState extends State<CallScreen> {
       if (!mounted) return;
       setState(() => _connectionState = CallConnectionState.connecting);
       try {
-        final answer = await _webrtc.handleOffer(payload);
+        final answer = await _webrtc.handleOffer(
+          payload,
+          isVideoCall: widget.isVideoCall,
+        );
         _signaling.sendAnswer(widget.roomId, answer);
       } catch (e) {
         debugPrint('[CallScreen] Error handling offer: $e');
@@ -174,13 +208,173 @@ class _CallScreenState extends State<CallScreen> {
     };
   }
 
+  Future<void> _openInCallChatSheet() async {
+    final peerId = widget.peerPersonalId;
+    final myId = _signaling.registeredPersonalId;
+    if (peerId == null || myId == null) return;
+
+    _chatStorage.setActivePeer(peerId);
+    final controller = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) {
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: SizedBox(
+            height: MediaQuery.of(sheetContext).size.height * 0.58,
+            child: ValueListenableBuilder<int>(
+              valueListenable: _chatStorage.changes,
+              builder: (context, _, __) {
+                final messages = _chatStorage.messagesFor(peerId);
+                final colorScheme = Theme.of(context).colorScheme;
+
+                Future<void> send() async {
+                  final text = controller.text.trim();
+                  if (text.isEmpty) return;
+                  controller.clear();
+                  final msg = ChatMessage(
+                    id: _uuid.v4(),
+                    fromId: myId,
+                    toId: peerId,
+                    text: text,
+                    timestampMs: DateTime.now().millisecondsSinceEpoch,
+                  );
+                  await _chatStorage.addMessage(msg, myPersonalId: myId);
+                  _signaling.sendMessage(
+                    id: msg.id,
+                    fromId: msg.fromId,
+                    toId: msg.toId,
+                    text: msg.text,
+                    timestampMs: msg.timestampMs,
+                  );
+                }
+
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.chat_rounded, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Chat with ID $peerId',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: messages.isEmpty
+                          ? const Center(child: Text('No messages yet.'))
+                          : ListView.builder(
+                              padding: const EdgeInsets.all(12),
+                              itemCount: messages.length,
+                              itemBuilder: (context, index) {
+                                final msg = messages[index];
+                                final isMe = msg.fromId == myId;
+                                return Align(
+                                  alignment: isMe
+                                      ? Alignment.centerRight
+                                      : Alignment.centerLeft,
+                                  child: Container(
+                                    margin: const EdgeInsets.symmetric(vertical: 3),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isMe
+                                          ? colorScheme.primary
+                                          : colorScheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Text(
+                                      msg.text,
+                                      style: TextStyle(
+                                        color: isMe
+                                            ? colorScheme.onPrimary
+                                            : colorScheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: controller,
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => send(),
+                              decoration: const InputDecoration(
+                                hintText: 'Type a message...',
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: send,
+                            style: FilledButton.styleFrom(
+                              shape: const CircleBorder(),
+                              padding: const EdgeInsets.all(12),
+                            ),
+                            child: const Icon(Icons.send_rounded, size: 18),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+
+    controller.dispose();
+    if (_chatStorage.activeOpenPeerId == peerId) {
+      _chatStorage.setActivePeer(null);
+    }
+  }
+
   Future<void> _showPermissionDialog(MediaPermissionException error) async {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Camera & Microphone Required'),
+          title: Text(
+            widget.isVideoCall
+                ? 'Camera & Microphone Required'
+                : 'Microphone Required',
+          ),
           content: Text(error.message),
           actions: [
             if (!kIsWeb && error.isPermanentlyDenied)
@@ -223,8 +417,8 @@ class _CallScreenState extends State<CallScreen> {
     if (_isCleaningUp) return;
     _isCleaningUp = true;
     _disconnectCloseTimer?.cancel();
+    _durationTimer?.cancel();
 
-    // Leave only the WebRTC room while keeping the user's Personal ID socket connected
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
     _signaling.leaveRoom();
@@ -259,6 +453,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _chatStorage.changes.removeListener(_onChatUpdated);
     _cleanupResources();
     super.dispose();
   }
@@ -279,6 +474,9 @@ class _CallScreenState extends State<CallScreen> {
   Widget build(BuildContext context) {
     final (statusText, statusColor) = _statusPresentation();
     final hasRemote = _webrtc.hasRemoteVideo;
+    final unreadChat = widget.peerPersonalId != null
+        ? _chatStorage.unreadCountFor(widget.peerPersonalId!)
+        : 0;
 
     return PopScope(
       canPop: false,
@@ -309,14 +507,20 @@ class _CallScreenState extends State<CallScreen> {
             return Stack(
               fit: StackFit.expand,
               children: [
-                // 1. Full-screen remote video view
-                if (hasRemote)
+                // 1. Remote media view (hidden audio renderer for voice calls, full-screen for video)
+                if (widget.isVideoCall && hasRemote)
                   RTCVideoView(
                     _webrtc.remoteRenderer,
                     objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                   )
-                else
-                  _buildWaitingOverlay(statusText),
+                else ...[
+                  if (hasRemote)
+                    // Keep remote audio renderer mounted invisibly for voice-only WebRTC playback
+                    SizedBox.shrink(
+                      child: RTCVideoView(_webrtc.remoteRenderer),
+                    ),
+                  _buildVoiceOrWaitingOverlay(statusText),
+                ],
 
                 // 2. Top status & Peer/Room pill bar
                 Positioned(
@@ -353,7 +557,9 @@ class _CallScreenState extends State<CallScreen> {
                               const SizedBox(width: 8),
                               Flexible(
                                 child: Text(
-                                  statusText,
+                                  _connectionState == CallConnectionState.connected
+                                      ? '$statusText • ${_formattedDuration()}'
+                                      : statusText,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: Colors.white,
@@ -408,68 +614,69 @@ class _CallScreenState extends State<CallScreen> {
                   ),
                 ),
 
-                // 3. Draggable Picture-in-Picture (PiP) local camera preview
-                Positioned(
-                  left: currentPip.dx,
-                  top: currentPip.dy,
-                  child: GestureDetector(
-                    onPanUpdate: (details) {
-                      setState(() {
-                        _pipOffset = Offset(
-                          (currentPip.dx + details.delta.dx).clamp(minX, maxX),
-                          (currentPip.dy + details.delta.dy).clamp(minY, maxY),
-                        );
-                      });
-                    },
-                    child: Container(
-                      width: _pipWidth,
-                      height: _pipHeight,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.35),
-                          width: 1.5,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.45),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
+                // 3. Draggable Picture-in-Picture (PiP) local camera preview (video calls only)
+                if (widget.isVideoCall)
+                  Positioned(
+                    left: currentPip.dx,
+                    top: currentPip.dy,
+                    child: GestureDetector(
+                      onPanUpdate: (details) {
+                        setState(() {
+                          _pipOffset = Offset(
+                            (currentPip.dx + details.delta.dx).clamp(minX, maxX),
+                            (currentPip.dy + details.delta.dy).clamp(minY, maxY),
+                          );
+                        });
+                      },
+                      child: Container(
+                        width: _pipWidth,
+                        height: _pipHeight,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.35),
+                            width: 1.5,
                           ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: _webrtc.isCameraOff
-                          ? const Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.videocam_off_rounded,
-                                    color: Colors.white70,
-                                    size: 30,
-                                  ),
-                                  SizedBox(height: 6),
-                                  Text(
-                                    'Camera Off',
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                          : RTCVideoView(
-                              _webrtc.localRenderer,
-                              mirror: _webrtc.isFrontCamera,
-                              objectFit:
-                                  RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
                             ),
+                          ],
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: _webrtc.isCameraOff
+                            ? const Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.videocam_off_rounded,
+                                      color: Colors.white70,
+                                      size: 30,
+                                    ),
+                                    SizedBox(height: 6),
+                                    Text(
+                                      'Camera Off',
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : RTCVideoView(
+                                _webrtc.localRenderer,
+                                mirror: _webrtc.isFrontCamera,
+                                objectFit:
+                                    RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                              ),
+                      ),
                     ),
                   ),
-                ),
 
                 // 4. Floating bottom control bar
                 Positioned(
@@ -504,19 +711,20 @@ class _CallScreenState extends State<CallScreen> {
                               setState(() => _webrtc.toggleMicrophone());
                             },
                           ),
-                          _ControlButton(
-                            icon: _webrtc.isCameraOff
-                                ? Icons.videocam_off_rounded
-                                : Icons.videocam_rounded,
-                            tooltip: _webrtc.isCameraOff
-                                ? 'Turn camera on'
-                                : 'Turn camera off',
-                            active: !_webrtc.isCameraOff,
-                            onPressed: () {
-                              setState(() => _webrtc.toggleCamera());
-                            },
-                          ),
-                          if (!kIsWeb)
+                          if (widget.isVideoCall)
+                            _ControlButton(
+                              icon: _webrtc.isCameraOff
+                                  ? Icons.videocam_off_rounded
+                                  : Icons.videocam_rounded,
+                              tooltip: _webrtc.isCameraOff
+                                  ? 'Turn camera on'
+                                  : 'Turn camera off',
+                              active: !_webrtc.isCameraOff,
+                              onPressed: () {
+                                setState(() => _webrtc.toggleCamera());
+                              },
+                            ),
+                          if (widget.isVideoCall && !kIsWeb)
                             _ControlButton(
                               icon: Icons.cameraswitch_rounded,
                               tooltip: 'Switch camera',
@@ -540,6 +748,14 @@ class _CallScreenState extends State<CallScreen> {
                                 if (mounted) setState(() {});
                               },
                             ),
+                          if (widget.peerPersonalId != null)
+                            _ControlButton(
+                              icon: Icons.chat_rounded,
+                              tooltip: 'Chat',
+                              active: true,
+                              badgeCount: unreadChat,
+                              onPressed: _openInCallChatSheet,
+                            ),
                           _ControlButton(
                             icon: Icons.call_end_rounded,
                             tooltip: 'End call',
@@ -560,11 +776,19 @@ class _CallScreenState extends State<CallScreen> {
     );
   }
 
-  Widget _buildWaitingOverlay(String statusText) {
+  Widget _buildVoiceOrWaitingOverlay(String statusText) {
+    final isVoice = !widget.isVideoCall;
+    final title = isVoice && widget.peerPersonalId != null
+        ? 'ID ${widget.peerPersonalId}'
+        : statusText;
     final subtitle = _errorMessage ??
-        (widget.peerPersonalId != null
-            ? 'Connecting with ID ${widget.peerPersonalId}...'
-            : 'Share Room ${widget.roomId} to invite your peer.');
+        (isVoice
+            ? (_connectionState == CallConnectionState.connected
+                ? 'Voice Call • ${_formattedDuration()}'
+                : statusText)
+            : (widget.peerPersonalId != null
+                ? 'Connecting with ID ${widget.peerPersonalId}...'
+                : 'Share Room ${widget.roomId} to invite your peer.'));
 
     return Container(
       decoration: const BoxDecoration(
@@ -581,26 +805,26 @@ class _CallScreenState extends State<CallScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                padding: const EdgeInsets.all(22),
+                padding: const EdgeInsets.all(28),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
+                  color: Colors.white.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
                   _connectionState == CallConnectionState.error ||
                           _connectionState == CallConnectionState.roomFull
                       ? Icons.error_outline_rounded
-                      : Icons.person_outline_rounded,
-                  size: 56,
-                  color: Colors.white70,
+                      : (isVoice ? Icons.call_rounded : Icons.person_outline_rounded),
+                  size: 60,
+                  color: Colors.white,
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 22),
               Text(
-                statusText,
+                title,
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 22,
+                  fontSize: 24,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -610,7 +834,7 @@ class _CallScreenState extends State<CallScreen> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: Colors.white70,
-                  fontSize: 15,
+                  fontSize: 16,
                 ),
               ),
             ],
@@ -629,6 +853,7 @@ class _ControlButton extends StatelessWidget {
     this.active = true,
     this.backgroundColor,
     this.iconColor,
+    this.badgeCount = 0,
   });
 
   final IconData icon;
@@ -637,6 +862,7 @@ class _ControlButton extends StatelessWidget {
   final bool active;
   final Color? backgroundColor;
   final Color? iconColor;
+  final int badgeCount;
 
   @override
   Widget build(BuildContext context) {
@@ -648,18 +874,43 @@ class _ControlButton extends StatelessWidget {
 
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: bg,
-        shape: const CircleBorder(),
-        child: InkWell(
-          onTap: onPressed,
-          customBorder: const CircleBorder(),
-          child: SizedBox(
-            width: 54,
-            height: 54,
-            child: Icon(icon, color: fg, size: 24),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Material(
+            color: bg,
+            shape: const CircleBorder(),
+            child: InkWell(
+              onTap: onPressed,
+              customBorder: const CircleBorder(),
+              child: SizedBox(
+                width: 54,
+                height: 54,
+                child: Icon(icon, color: fg, size: 24),
+              ),
+            ),
           ),
-        ),
+          if (badgeCount > 0)
+            Positioned(
+              right: -2,
+              top: -2,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  badgeCount > 9 ? '9+' : '$badgeCount',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/setup_id_screen.dart';
+import 'services/chat_storage_service.dart';
 import 'services/push_callkit_service.dart';
 import 'services/ringtone_service.dart';
 import 'services/signaling_service.dart';
@@ -13,6 +14,7 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ChatStorageService.instance.ensureLoaded();
   if (!kIsWeb) {
     await PushCallKitService.instance.initialize();
   }
@@ -52,6 +54,17 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     return (uuid != null && uuid.isNotEmpty) ? uuid : null;
   }
 
+  bool get _initialIsVideoCall {
+    if (!kIsWeb) return true;
+    return Uri.base.queryParameters['callType'] != 'audio';
+  }
+
+  String? get _initialChatPeerId {
+    if (!kIsWeb) return null;
+    final peer = Uri.base.queryParameters['chat']?.trim();
+    return (peer != null && UserIdentityService.isValidPersonalId(peer)) ? peer : null;
+  }
+
   bool get _autoJoinFromNotification {
     if (!kIsWeb) return false;
     return Uri.base.queryParameters['autojoin'] == '1';
@@ -75,7 +88,6 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     if (!kIsWeb) {
       _wireGlobalCallKitHandlers();
 
-      // If the user tapped Accept on CallKit while the app was terminated, join immediately
       final pendingCall = await PushCallKitService.instance.checkPendingAcceptedCall();
       if (pendingCall != null && savedId != null) {
         _acceptAndJoinCall(pendingCall, savedId);
@@ -110,6 +122,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
       targetId: myPersonalId,
       roomId: payload.roomId,
       callUuid: payload.callUuid,
+      callType: payload.isVideo ? 'video' : 'audio',
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -118,6 +131,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
           builder: (_) => CallScreen(
             roomId: payload.roomId,
             peerPersonalId: payload.callerId,
+            isVideoCall: payload.isVideo,
           ),
         ),
       );
@@ -151,6 +165,8 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
         initialRoomId: _initialRoomId,
         initialCallerId: _initialCallerId,
         initialCallUuid: _initialCallUuid,
+        initialIsVideoCall: _initialIsVideoCall,
+        initialChatPeerId: _initialChatPeerId,
         autoJoinFromNotification: _autoJoinFromNotification,
         themeMode: _themeMode,
         onToggleTheme: _toggleThemeMode,

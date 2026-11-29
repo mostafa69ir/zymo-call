@@ -42,6 +42,7 @@ class SignalingService {
   SignalPayloadCallback? onCallAccepted;
   SignalPayloadCallback? onCallRejected;
   SignalPayloadCallback? onCallCancelled;
+  SignalPayloadCallback? onNewMessage;
   void Function(String message)? onCallError;
 
   // Active WebRTC room callbacks (owned by CallScreen)
@@ -153,6 +154,12 @@ class SignalingService {
       onCallError?.call(msg);
     });
 
+    _socket!.on('new-message', (data) {
+      if (data is Map) {
+        onNewMessage?.call(Map<String, dynamic>.from(data));
+      }
+    });
+
     // --- WebRTC Room Signaling events ---
     _socket!.on('room-joined', (data) {
       if (data is! Map) return;
@@ -231,11 +238,29 @@ class SignalingService {
     });
   }
 
+  void sendMessage({
+    required String id,
+    required String fromId,
+    required String toId,
+    required String text,
+    required int timestampMs,
+  }) {
+    connect();
+    _socket?.emit('send-message', {
+      'id': id,
+      'fromId': fromId,
+      'toId': toId,
+      'text': text,
+      'timestampMs': timestampMs,
+    });
+  }
+
   void callUser({
     required String callerId,
     required String targetId,
     required String roomId,
     required String callUuid,
+    String callType = 'video',
   }) {
     connect();
     _socket?.emit('call-user', {
@@ -243,6 +268,7 @@ class SignalingService {
       'targetId': targetId,
       'roomId': roomId,
       'callUuid': callUuid,
+      'callType': callType,
     });
   }
 
@@ -251,6 +277,7 @@ class SignalingService {
     required String targetId,
     required String roomId,
     required String callUuid,
+    String callType = 'video',
   }) {
     connect();
     _socket?.emit('call-accepted', {
@@ -258,6 +285,7 @@ class SignalingService {
       'targetId': targetId,
       'roomId': roomId,
       'callUuid': callUuid,
+      'callType': callType,
     });
   }
 

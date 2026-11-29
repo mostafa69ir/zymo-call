@@ -16,11 +16,13 @@ class IncomingCallPayload {
     required this.callUuid,
     required this.callerId,
     required this.roomId,
+    this.isVideo = true,
   });
 
   final String callUuid;
   final String callerId;
   final String roomId;
+  final bool isVideo;
 }
 
 /// Top-level background FCM handler for Android/iOS when the app is
@@ -42,12 +44,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   final callUuid = data['callUuid']?.toString() ?? const Uuid().v4();
   final callerId = data['callerId']?.toString() ?? 'Unknown';
   final roomId = data['roomId']?.toString() ?? '';
+  final isVideo = data['callType']?.toString() != 'audio';
 
   if (type == 'incoming_call' && roomId.isNotEmpty) {
     await PushCallKitService.showNativeIncomingCall(
       callUuid: callUuid,
       callerId: callerId,
       roomId: roomId,
+      isVideo: isVideo,
     );
   } else if (type == 'call_cancelled' && callUuid.isNotEmpty) {
     await FlutterCallkitIncoming.endCall(callUuid);
@@ -170,11 +174,13 @@ class PushCallKitService {
       final callUuid = body['id']?.toString() ?? extra['callUuid']?.toString() ?? '';
       final callerId = extra['callerId']?.toString() ?? body['handle']?.toString() ?? '';
       final roomId = extra['roomId']?.toString() ?? '';
+      final isVideo = extra['callType']?.toString() != 'audio';
 
       final payload = IncomingCallPayload(
         callUuid: callUuid,
         callerId: callerId,
         roomId: roomId,
+        isVideo: isVideo,
       );
 
       switch (event.event) {
@@ -216,11 +222,13 @@ class PushCallKitService {
         final roomId = extra['roomId']?.toString() ?? '';
         final callerId = extra['callerId']?.toString() ?? first['handle']?.toString() ?? '';
         final callUuid = first['id']?.toString() ?? '';
+        final isVideo = extra['callType']?.toString() != 'audio';
         if (roomId.isNotEmpty) {
           return IncomingCallPayload(
             callUuid: callUuid,
             callerId: callerId,
             roomId: roomId,
+            isVideo: isVideo,
           );
         }
       }
@@ -235,6 +243,7 @@ class PushCallKitService {
     required String callUuid,
     required String callerId,
     required String roomId,
+    bool isVideo = true,
   }) async {
     if (kIsWeb) return;
 
@@ -243,19 +252,20 @@ class PushCallKitService {
       nameCaller: 'ID $callerId',
       appName: 'Zymo Call',
       handle: callerId,
-      type: 1, // 1 = Video call
+      type: isVideo ? 1 : 0, // 1 = Video call, 0 = Audio call
       duration: 30000,
       textAccept: 'Accept',
       textDecline: 'Decline',
-      missedCallNotification: const NotificationParams(
+      missedCallNotification: NotificationParams(
         showNotification: true,
         isShowCallback: false,
-        subtitle: 'Missed video call',
+        subtitle: isVideo ? 'Missed video call' : 'Missed voice call',
       ),
       extra: <String, dynamic>{
         'callUuid': callUuid,
         'callerId': callerId,
         'roomId': roomId,
+        'callType': isVideo ? 'video' : 'audio',
       },
       android: const AndroidParams(
         isCustomNotification: true,
@@ -268,13 +278,13 @@ class PushCallKitService {
         missedCallNotificationChannelName: 'Missed Calls',
         isShowFullLockedScreen: true,
       ),
-      ios: const IOSParams(
+      ios: IOSParams(
         iconName: 'AppIcon',
         handleType: 'generic',
-        supportsVideo: true,
+        supportsVideo: isVideo,
         maximumCallGroups: 1,
         maximumCallsPerCallGroup: 1,
-        audioSessionMode: 'videoChat',
+        audioSessionMode: isVideo ? 'videoChat' : 'voiceChat',
         audioSessionActive: true,
         supportsDTMF: false,
         supportsHolding: false,

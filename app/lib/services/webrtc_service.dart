@@ -58,35 +58,45 @@ class WebRtcService {
     await remoteRenderer.initialize();
   }
 
-  /// Requests Camera & Microphone permissions (via permission_handler on mobile,
-  /// and browser getUserMedia prompt on Web) and opens the local media stream.
-  Future<void> openLocalMedia() async {
-    if (!kIsWeb) {
-      final statuses = await [
-        Permission.camera,
-        Permission.microphone,
-      ].request();
+  /// Requests Camera & Microphone permissions (or Microphone only for voice calls)
+  /// and opens the local media stream.
+  Future<void> openLocalMedia({bool isVideoCall = true}) async {
+    _isCameraOff = !isVideoCall;
+    _isSpeakerOn = isVideoCall;
 
-      final cameraStatus = statuses[Permission.camera];
+    if (!kIsWeb) {
+      final requested = isVideoCall
+          ? [Permission.camera, Permission.microphone]
+          : [Permission.microphone];
+      final statuses = await requested.request();
+
       final micStatus = statuses[Permission.microphone];
+      final cameraStatus = isVideoCall ? statuses[Permission.camera] : PermissionStatus.granted;
 
       if (cameraStatus?.isGranted != true || micStatus?.isGranted != true) {
         final permanentlyDenied = (cameraStatus?.isPermanentlyDenied ?? false) ||
             (micStatus?.isPermanentlyDenied ?? false);
         throw MediaPermissionException(
           permanentlyDenied
-              ? 'Camera and microphone permissions are permanently denied. Please enable them in system settings.'
-              : 'Camera and microphone permissions are required for video calls.',
+              ? '${isVideoCall ? 'Camera and microphone' : 'Microphone'} permissions are permanently denied. Please enable them in system settings.'
+              : '${isVideoCall ? 'Camera and microphone' : 'Microphone'} permissions are required for this call.',
           isPermanentlyDenied: permanentlyDenied,
         );
       }
     }
 
+    final constraints = isVideoCall
+        ? WebRtcConfig.mediaConstraints
+        : <String, dynamic>{
+            'audio': WebRtcConfig.mediaConstraints['audio'],
+            'video': false,
+          };
+
     try {
-      _localStream = await navigator.mediaDevices.getUserMedia(
-        WebRtcConfig.mediaConstraints,
-      );
-      localRenderer.srcObject = _localStream;
+      _localStream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (isVideoCall) {
+        localRenderer.srcObject = _localStream;
+      }
 
       if (!kIsWeb) {
         await Helper.setSpeakerphoneOn(_isSpeakerOn);
@@ -94,8 +104,8 @@ class WebRtcService {
     } catch (e) {
       throw MediaPermissionException(
         kIsWeb
-            ? 'Could not access camera/microphone. Ensure you are using HTTPS (https://call.zymoweb.com) and granted browser permissions.'
-            : 'Failed to open camera or microphone: $e',
+            ? 'Could not access ${isVideoCall ? 'camera/microphone' : 'microphone'}. Ensure you are using HTTPS (https://call.zymoweb.com) and granted browser permissions.'
+            : 'Failed to open ${isVideoCall ? 'camera or microphone' : 'microphone'}: $e',
       );
     }
   }
@@ -175,18 +185,21 @@ class WebRtcService {
   }
 
   /// Creates an SDP offer (called by the 2nd peer entering the room).
-  Future<RTCSessionDescription> createOffer() async {
+  Future<RTCSessionDescription> createOffer({bool isVideoCall = true}) async {
     await _ensurePeerConnection();
     final offer = await _peerConnection!.createOffer({
       'offerToReceiveAudio': true,
-      'offerToReceiveVideo': true,
+      'offerToReceiveVideo': isVideoCall,
     });
     await _peerConnection!.setLocalDescription(offer);
     return offer;
   }
 
   /// Processes an incoming SDP offer and returns the SDP answer.
-  Future<RTCSessionDescription> handleOffer(Map<String, dynamic> data) async {
+  Future<RTCSessionDescription> handleOffer(
+    Map<String, dynamic> data, {
+    bool isVideoCall = true,
+  }) async {
     // If a stale peer connection existed from a previous peer, reset it first
     if (_peerConnection != null) {
       await resetPeerConnection();
@@ -203,7 +216,7 @@ class WebRtcService {
 
     final answer = await _peerConnection!.createAnswer({
       'offerToReceiveAudio': true,
-      'offerToReceiveVideo': true,
+      'offerToReceiveVideo': isVideoCall,
     });
     await _peerConnection!.setLocalDescription(answer);
     return answer;

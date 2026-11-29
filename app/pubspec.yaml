@@ -1,7 +1,7 @@
 name: zymo_call
 description: Cross-platform P2P 1-on-1 WebRTC video calling app with Personal IDs & background push wake-up (call.zymoweb.com).
 publish_to: 'none'
-version: 2.0.0+1
+version: 2.1.0+2
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_webrtc: ^0.12.5
+  flutter_webrtc: ^1.6.3
   socket_io_client: ^3.0.2
   permission_handler: ^11.3.1
   shared_preferences: ^2.3.3
@@ -17,6 +17,7 @@ dependencies:
   firebase_messaging: ^15.1.6
   flutter_callkit_incoming: ^2.0.4+2
   uuid: ^4.5.1
+  audioplayers: ^6.8.1
 
 dev_dependencies:
   flutter_test:
