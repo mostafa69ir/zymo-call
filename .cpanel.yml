@@ -1,10 +1,5 @@
 ---
 deployment:
   tasks:
-    - /bin/mkdir -p /home/zymowebc/call.zymoweb.com/public
-    - /bin/mkdir -p /home/zymowebc/call.zymoweb.com/tmp
-    - /bin/cp -f server/index.js /home/zymowebc/call.zymoweb.com/index.js
-    - /bin/cp -f server/push_service.js /home/zymowebc/call.zymoweb.com/push_service.js
-    - /bin/cp -f server/package.json /home/zymowebc/call.zymoweb.com/package.json
+    - /bin/rsync -avz server/index.js server/push_service.js server/package.json /home/zymowebc/call.zymoweb.com/
     - /bin/rsync -avz --delete server/public/ /home/zymowebc/call.zymoweb.com/public/
-    - /bin/touch /home/zymowebc/call.zymoweb.com/tmp/restart.txt
