@@ -9,7 +9,7 @@ $TokenFile = Join-Path $RootDir ".deploy_token"
 Write-Host "==> 1/4 Building Flutter Web (release)..." -ForegroundColor Cyan
 Push-Location $AppDir
 try {
-    flutter build web --release
+    flutter build web --release --no-tree-shake-icons
 } finally {
     Pop-Location
 }

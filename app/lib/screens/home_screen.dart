@@ -610,16 +610,16 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: widget.onToggleTheme,
             icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
           ),
-          IconButton(
-            tooltip: 'About / درباره ما',
+          TextButton.icon(
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const AboutScreen()),
               );
             },
-            icon: const Icon(Icons.info_outline_rounded),
+            icon: const Icon(Icons.info_outline, size: 18),
+            label: const Text('About'),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
         ],
       ),
       body: SafeArea(
