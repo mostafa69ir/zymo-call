@@ -1,5 +1,6 @@
 ---
 deployment:
   tasks:
-    - /bin/rsync -avz server/index.js server/push_service.js server/package.json /home/zymowebc/call.zymoweb.com/
-    - /bin/rsync -avz --delete server/public/ /home/zymowebc/call.zymoweb.com/public/
+    - /bin/cp -f server/index.js server/push_service.js server/package.json /home/zymowebc/call.zymoweb.com/
+    - /bin/rm -rf /home/zymowebc/call.zymoweb.com/public
+    - /bin/cp -Rf server/public /home/zymowebc/call.zymoweb.com/public
