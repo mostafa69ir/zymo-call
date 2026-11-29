@@ -1,0 +1,11 @@
+{
+  "name": "Zymo Call",
+  "short_name": "Zymo Call",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#4F46E5",
+  "description": "Cross-platform P2P 1-on-1 Video Calling on call.zymoweb.com",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}
