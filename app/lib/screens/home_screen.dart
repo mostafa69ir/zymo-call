@@ -12,6 +12,8 @@ import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
@@ -592,31 +594,49 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.forum_rounded, color: colorScheme.primary),
-            const SizedBox(width: 8),
-            const Text('Zymo Call'),
+            const ZymoLogo(size: 32),
+            const SizedBox(width: 10),
+            const Text(
+              'Zymo Call',
+              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -0.3),
+            ),
           ],
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Chip(
-              avatar: Icon(
-                Icons.circle,
-                size: 10,
-                color: _isRegistered ? Colors.green : Colors.amber,
-              ),
-              label: Text(
-                _isRegistered ? 'Online' : 'Connecting...',
-                style: theme.textTheme.labelSmall,
-              ),
-              visualDensity: VisualDensity.compact,
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: (_isRegistered ? AppTheme.emerald : Colors.amber)
+                  .withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: _isRegistered ? AppTheme.emerald : Colors.amber,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _isRegistered ? 'Online' : 'Connecting',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: _isRegistered ? AppTheme.emerald : Colors.amber.shade700,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
           ),
           IconButton(
-            tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
+            tooltip: isDark ? 'Light mode' : 'Dark mode',
             onPressed: widget.onToggleTheme,
-            icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
+            icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
           ),
           TextButton.icon(
             onPressed: () {
@@ -624,6 +644,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 MaterialPageRoute(builder: (_) => const AboutScreen()),
               );
             },
+            style: TextButton.styleFrom(
+              foregroundColor: colorScheme.onSurface,
+            ),
             icon: const Icon(Icons.info_outline, size: 18),
             label: const Text('About'),
           ),
@@ -633,52 +656,64 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
+              constraints: const BoxConstraints(maxWidth: 960),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= 740;
+                  final isWide = constraints.maxWidth >= 760;
 
-                  final personalIdCard = Card(
-                    elevation: 0,
-                    color: colorScheme.primaryContainer.withValues(alpha: 0.45),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(22),
-                      side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.25)),
-                    ),
+                  // Compact WhatsApp-style Identity + Quick Connect panel
+                  final identityBanner = Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(20),
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              Icon(Icons.badge_rounded, color: colorScheme.primary),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Your Personal ID',
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                              Container(
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.emerald.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.tag_rounded,
+                                  color: AppTheme.emerald,
+                                  size: 20,
                                 ),
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              SelectableText(
-                                widget.personalId,
-                                style: theme.textTheme.headlineLarge?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 5,
-                                  color: colorScheme.onPrimaryContainer,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Your Personal ID',
+                                      style: theme.textTheme.labelMedium?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    SelectableText(
+                                      widget.personalId,
+                                      style: theme.textTheme.headlineSmall?.copyWith(
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: 4,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               FilledButton.tonalIcon(
                                 onPressed: _copyPersonalId,
-                                icon: const Icon(Icons.copy_rounded, size: 18),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor:
+                                      AppTheme.emerald.withValues(alpha: 0.14),
+                                  foregroundColor: AppTheme.emerald,
+                                ),
+                                icon: const Icon(Icons.copy_rounded, size: 17),
                                 label: const Text('Copy'),
                               ),
                             ],
@@ -690,16 +725,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                 children: [
                                   const Icon(
                                     Icons.notifications_active_rounded,
-                                    size: 18,
-                                    color: Colors.green,
+                                    size: 16,
+                                    color: AppTheme.emerald,
                                   ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Background alerts active',
-                                      style: theme.textTheme.labelLarge?.copyWith(
-                                        color: Colors.green,
-                                      ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Background alerts active',
+                                    style: theme.textTheme.labelMedium?.copyWith(
+                                      color: AppTheme.emerald,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ],
@@ -708,15 +742,16 @@ class _HomeScreenState extends State<HomeScreen> {
                               Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: colorScheme.surface.withValues(alpha: 0.7),
+                                  color: colorScheme.surfaceContainerHighest
+                                      .withValues(alpha: 0.45),
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: Row(
                                   children: [
-                                    Icon(
+                                    const Icon(
                                       Icons.ios_share_rounded,
-                                      size: 18,
-                                      color: colorScheme.primary,
+                                      size: 17,
+                                      color: AppTheme.emerald,
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
@@ -731,7 +766,13 @@ class _HomeScreenState extends State<HomeScreen> {
                             else if (WebPushService.isSupported)
                               OutlinedButton.icon(
                                 onPressed: _enablingWebPush ? null : _handleEnableWebPush,
-                                icon: const Icon(Icons.notifications_outlined, size: 18),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppTheme.emerald,
+                                  side: BorderSide(
+                                    color: AppTheme.emerald.withValues(alpha: 0.45),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.notifications_outlined, size: 17),
                                 label: Text(
                                   _enablingWebPush
                                       ? 'Enabling Alerts...'
@@ -740,13 +781,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                           ],
                           if (kIsWeb && widget.initialRoomId != null) ...[
-                            const SizedBox(height: 12),
+                            const SizedBox(height: 10),
                             OutlinedButton.icon(
                               onPressed: () => _enterCallRoom(
                                 widget.initialRoomId!,
                                 isVideoCall: widget.initialIsVideoCall,
                               ),
-                              icon: const Icon(Icons.link_rounded),
+                              icon: const Icon(Icons.link_rounded, size: 18),
                               label: Text('Join Invite Room ${widget.initialRoomId}'),
                             ),
                           ],
@@ -756,23 +797,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   );
 
                   final connectCard = Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(22),
-                      side: BorderSide(color: colorScheme.outlineVariant),
-                    ),
                     child: Padding(
-                      padding: const EdgeInsets.all(20),
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
-                            'New Message or Call',
+                            'New Chat or Call',
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 12),
                           TextField(
                             controller: _targetIdController,
                             keyboardType: TextInputType.number,
@@ -785,26 +821,25 @@ class _HomeScreenState extends State<HomeScreen> {
                               }
                             },
                             decoration: InputDecoration(
-                              labelText: 'Recipient Personal ID',
-                              hintText: 'e.g. 482910',
-                              prefixIcon: const Icon(Icons.dialpad_rounded),
+                              hintText: 'Enter Personal ID (4–6 digits)',
+                              prefixIcon: const Icon(Icons.search_rounded),
                               counterText: '',
                               errorText: _validationError,
                             ),
                           ),
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 12),
                           Row(
                             children: [
                               Expanded(
                                 child: OutlinedButton.icon(
                                   onPressed: _handleOpenChatFromInput,
                                   style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    padding: const EdgeInsets.symmetric(vertical: 13),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14),
                                     ),
                                   ),
-                                  icon: const Icon(Icons.chat_rounded, size: 18),
+                                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
                                   label: const Text('Chat'),
                                 ),
                               ),
@@ -814,7 +849,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                   onPressed: () =>
                                       _handleStartCallFromInput(isVideo: false),
                                   style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    padding: const EdgeInsets.symmetric(vertical: 13),
+                                    backgroundColor:
+                                        AppTheme.emerald.withValues(alpha: 0.14),
+                                    foregroundColor: AppTheme.emerald,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14),
                                     ),
@@ -829,7 +867,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                   onPressed: () =>
                                       _handleStartCallFromInput(isVideo: true),
                                   style: FilledButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    padding: const EdgeInsets.symmetric(vertical: 13),
+                                    backgroundColor: AppTheme.emerald,
+                                    foregroundColor: Colors.white,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14),
                                     ),
@@ -845,44 +885,60 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   );
 
-                  final recentChatsCard = Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(22),
-                      side: BorderSide(color: colorScheme.outlineVariant),
-                    ),
+                  final chatsCard = Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                            child: Row(
-                              children: [
-                                Icon(Icons.chat_bubble_rounded,
-                                    size: 20, color: colorScheme.primary),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Recent Chats',
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          Row(
+                            children: [
+                              Text(
+                                'Chats',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
                                 ),
-                              ],
-                            ),
-                          ),
-                          const Divider(),
-                          if (conversations.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 24),
-                              child: Center(
-                                child: Text(
-                                  'No conversations yet. Enter a Personal ID above to chat or call.',
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
+                              ),
+                              const Spacer(),
+                              if (conversations.isNotEmpty)
+                                Text(
+                                  '${conversations.length}',
+                                  style: theme.textTheme.labelMedium?.copyWith(
                                     color: colorScheme.onSurfaceVariant,
                                   ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          const Divider(height: 1),
+                          if (conversations.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 34),
+                              child: Center(
+                                child: Column(
+                                  children: [
+                                    Icon(
+                                      Icons.forum_outlined,
+                                      size: 38,
+                                      color: colorScheme.onSurfaceVariant
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      'No conversations yet',
+                                      style: theme.textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Enter a Personal ID to start chatting or calling.',
+                                      textAlign: TextAlign.center,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             )
@@ -894,26 +950,45 @@ class _HomeScreenState extends State<HomeScreen> {
                               separatorBuilder: (_, __) => const Divider(height: 1),
                               itemBuilder: (context, index) {
                                 final conv = conversations[index];
+                                final avatarColor = AppTheme.avatarColorFor(conv.peerId);
                                 return ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 2,
+                                    vertical: 4,
+                                  ),
                                   leading: CircleAvatar(
-                                    backgroundColor: colorScheme.primaryContainer,
-                                    child: Icon(
-                                      Icons.person_rounded,
-                                      color: colorScheme.primary,
+                                    radius: 22,
+                                    backgroundColor: avatarColor.withValues(alpha: 0.16),
+                                    child: Text(
+                                      conv.peerId.length >= 2
+                                          ? conv.peerId.substring(0, 2)
+                                          : conv.peerId,
+                                      style: TextStyle(
+                                        color: avatarColor,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                      ),
                                     ),
                                   ),
                                   title: Row(
                                     children: [
                                       Text(
                                         'ID ${conv.peerId}',
-                                        style: const TextStyle(fontWeight: FontWeight.w600),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 15,
+                                        ),
                                       ),
                                       const SizedBox(width: 8),
                                       Text(
                                         _formatShortTime(conv.lastTimestampMs),
                                         style: theme.textTheme.labelSmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
+                                          color: conv.unreadCount > 0
+                                              ? AppTheme.emerald
+                                              : colorScheme.onSurfaceVariant,
+                                          fontWeight: conv.unreadCount > 0
+                                              ? FontWeight.w700
+                                              : FontWeight.normal,
                                         ),
                                       ),
                                       if (conv.unreadCount > 0) ...[
@@ -924,13 +999,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                             vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: colorScheme.primary,
+                                            color: AppTheme.emerald,
                                             borderRadius: BorderRadius.circular(12),
                                           ),
                                           child: Text(
                                             '${conv.unreadCount}',
-                                            style: TextStyle(
-                                              color: colorScheme.onPrimary,
+                                            style: const TextStyle(
+                                              color: Colors.white,
                                               fontSize: 11,
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -943,19 +1018,24 @@ class _HomeScreenState extends State<HomeScreen> {
                                     conv.lastMessage,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
                                   ),
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       IconButton(
                                         tooltip: 'Voice Call',
-                                        icon: const Icon(Icons.call_rounded, size: 20),
+                                        icon: const Icon(Icons.call_outlined, size: 20),
+                                        color: AppTheme.emerald,
                                         onPressed: () =>
                                             _startCallTo(conv.peerId, isVideo: false),
                                       ),
                                       IconButton(
                                         tooltip: 'Video Call',
-                                        icon: const Icon(Icons.videocam_rounded, size: 20),
+                                        icon: const Icon(Icons.videocam_outlined, size: 20),
+                                        color: AppTheme.emerald,
                                         onPressed: () =>
                                             _startCallTo(conv.peerId, isVideo: true),
                                       ),
@@ -971,18 +1051,21 @@ class _HomeScreenState extends State<HomeScreen> {
                   );
 
                   if (isWide) {
-                    return Column(
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(flex: 5, child: personalIdCard),
-                            const SizedBox(width: 20),
-                            Expanded(flex: 5, child: connectCard),
-                          ],
+                        Expanded(
+                          flex: 4,
+                          child: Column(
+                            children: [
+                              identityBanner,
+                              const SizedBox(height: 16),
+                              connectCard,
+                            ],
+                          ),
                         ),
-                        const SizedBox(height: 20),
-                        recentChatsCard,
+                        const SizedBox(width: 20),
+                        Expanded(flex: 6, child: chatsCard),
                       ],
                     );
                   }
@@ -990,11 +1073,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      personalIdCard,
-                      const SizedBox(height: 16),
+                      identityBanner,
+                      const SizedBox(height: 14),
                       connectCard,
-                      const SizedBox(height: 16),
-                      recentChatsCard,
+                      const SizedBox(height: 14),
+                      chatsCard,
                     ],
                   );
                 },

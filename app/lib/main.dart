@@ -9,6 +9,7 @@ import 'services/push_callkit_service.dart';
 import 'services/ringtone_service.dart';
 import 'services/signaling_service.dart';
 import 'services/user_identity_service.dart';
+import 'theme/app_theme.dart';
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -146,8 +147,6 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
 
   @override
   Widget build(BuildContext context) {
-    const seedColor = Color(0xFF4F46E5);
-
     Widget homeWidget;
     if (_loadingIdentity) {
       homeWidget = const Scaffold(
@@ -178,32 +177,8 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
       title: 'Zymo Call',
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seedColor,
-          brightness: Brightness.light,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: seedColor,
-          brightness: Brightness.dark,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-      ),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
       home: homeWidget,
     );
   }

@@ -795,7 +795,7 @@ class _CallScreenState extends State<CallScreen> {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF0F172A), Color(0xFF1E1B4B)],
+          colors: [Color(0xFF0B141A), Color(0xFF073B30)],
         ),
       ),
       child: Center(

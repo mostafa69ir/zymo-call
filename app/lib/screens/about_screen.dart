@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../config/app_info.dart';
+import '../theme/app_theme.dart';
+import '../widgets/zymo_logo.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
@@ -27,41 +29,24 @@ class AboutScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('About / درباره ما'),
+        title: const Text('About'),
       ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
+              constraints: const BoxConstraints(maxWidth: 480),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Card(
-                    elevation: 0,
-                    color: colorScheme.primaryContainer.withValues(alpha: 0.45),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.25)),
-                    ),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
+                      padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 22),
                       child: Column(
                         children: [
-                          Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: colorScheme.primary,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              Icons.videocam_rounded,
-                              size: 40,
-                              color: colorScheme.onPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 14),
+                          const ZymoLogo(size: 74, withShadow: true),
+                          const SizedBox(height: 16),
                           Text(
                             AppInfo.appName,
                             style: theme.textTheme.headlineSmall?.copyWith(
@@ -70,22 +55,22 @@ class AboutScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
                             decoration: BoxDecoration(
-                              color: colorScheme.secondaryContainer,
+                              color: AppTheme.emerald.withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
                               'Version ${AppInfo.version} (Build ${AppInfo.buildNumber})',
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                color: colorScheme.onSecondaryContainer,
-                                fontWeight: FontWeight.w600,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: AppTheme.emerald,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                           ),
                           const SizedBox(height: 14),
                           Text(
-                            'Cross-platform peer-to-peer Voice Call, Video Call, and Direct Messaging across iOS, Android, and Web.',
+                            'Private, peer-to-peer messaging, voice calls, and HD video calls across iOS, Android, and Web.',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colorScheme.onSurfaceVariant,
@@ -95,50 +80,45 @@ class AboutScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      side: BorderSide(color: colorScheme.outlineVariant),
-                    ),
                     child: Column(
                       children: [
                         ListTile(
-                          leading: Icon(Icons.person_rounded, color: colorScheme.primary),
-                          title: const Text('توسعه‌دهنده / Developer'),
+                          leading: const Icon(Icons.person_outline_rounded, color: AppTheme.emerald),
+                          title: const Text('Developer'),
                           subtitle: const Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               SizedBox(height: 2),
                               Text(
-                                AppInfo.developerNameFa,
-                                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                                AppInfo.developerNameEn,
+                                style: TextStyle(fontWeight: FontWeight.w600),
                               ),
-                              Text(AppInfo.developerNameEn),
+                              Text(AppInfo.developerNameFa),
                             ],
                           ),
                         ),
                         const Divider(height: 1),
                         ListTile(
-                          leading: Icon(Icons.language_rounded, color: colorScheme.primary),
+                          leading: const Icon(Icons.language_rounded, color: AppTheme.emerald),
                           title: const Text('Website'),
                           subtitle: const Text(AppInfo.website),
                           trailing: IconButton(
                             tooltip: 'Copy website',
-                            icon: const Icon(Icons.copy_rounded, size: 20),
+                            icon: const Icon(Icons.copy_rounded, size: 19),
                             onPressed: () => _copy(context, AppInfo.website, 'Website URL'),
                           ),
                           onTap: () => _copy(context, AppInfo.website, 'Website URL'),
                         ),
                         const Divider(height: 1),
                         ListTile(
-                          leading: Icon(Icons.email_rounded, color: colorScheme.primary),
+                          leading: const Icon(Icons.mail_outline_rounded, color: AppTheme.emerald),
                           title: const Text('Email'),
                           subtitle: const Text(AppInfo.email),
                           trailing: IconButton(
                             tooltip: 'Copy email',
-                            icon: const Icon(Icons.copy_rounded, size: 20),
+                            icon: const Icon(Icons.copy_rounded, size: 19),
                             onPressed: () => _copy(context, AppInfo.email, 'Email'),
                           ),
                           onTap: () => _copy(context, AppInfo.email, 'Email'),

@@ -3,9 +3,11 @@ import 'package:flutter/services.dart';
 
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/zymo_logo.dart';
 
-/// First-launch onboarding screen where the user chooses and saves their
-/// permanent 4-to-6 digit Personal ID.
+/// First-launch onboarding screen where the user chooses and claims their
+/// unique permanent 4-to-6 digit Personal ID.
 class SetupIdScreen extends StatefulWidget {
   const SetupIdScreen({
     super.key,
@@ -87,27 +89,18 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
+              constraints: const BoxConstraints(maxWidth: 420),
               child: Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  side: BorderSide(color: colorScheme.outlineVariant),
-                ),
                 child: Padding(
-                  padding: const EdgeInsets.all(28),
+                  padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        Icons.perm_phone_msg_rounded,
-                        size: 52,
-                        color: colorScheme.primary,
-                      ),
-                      const SizedBox(height: 16),
+                      const Center(child: ZymoLogo(size: 72, withShadow: true)),
+                      const SizedBox(height: 20),
                       Text(
-                        'Choose Your Personal ID',
+                        'Welcome to Zymo Call',
                         textAlign: TextAlign.center,
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -115,13 +108,13 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Pick a permanent 4 to 6 digit number so friends can call you directly on iOS, Android, or Web.',
+                        'Choose your unique 4 to 6 digit Personal ID to start messaging and calling.',
                         textAlign: TextAlign.center,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 28),
                       TextField(
                         controller: _controller,
                         keyboardType: TextInputType.number,
@@ -139,28 +132,29 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
                         },
                         onSubmitted: (_) => _save(),
                         decoration: InputDecoration(
-                          labelText: 'Personal ID (4–6 digits)',
+                          labelText: 'Personal ID',
                           counterText: '',
                           errorText: _errorText,
                           suffixIcon: IconButton(
                             tooltip: 'Generate random ID',
                             onPressed: _randomize,
-                            icon: const Icon(Icons.casino_rounded),
+                            icon: const Icon(Icons.shuffle_rounded),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 20),
-                      FilledButton.icon(
+                      const SizedBox(height: 22),
+                      FilledButton(
                         onPressed: _saving ? null : _save,
                         style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.emerald,
+                          foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(vertical: 16),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        icon: const Icon(Icons.check_circle_outline_rounded),
-                        label: Text(
-                          _saving ? 'Saving...' : 'Save Personal ID',
+                        child: Text(
+                          _saving ? 'Checking availability...' : 'Continue',
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
