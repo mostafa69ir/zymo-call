@@ -177,10 +177,8 @@ function buildIceServers() {
   }
 
   const servers = [
+    { urls: 'stun:stun.relay.metered.ca:80' },
     { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.nextcloud.com:443' },
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
   ];
 
   // Optional TURN relay configured via cPanel env vars (critical for Symmetric NAT / restricted networks)
@@ -194,6 +192,8 @@ function buildIceServers() {
       if (process.env.TURN_CREDENTIAL) turnEntry.credential = process.env.TURN_CREDENTIAL;
       servers.push(turnEntry);
     }
+  } else {
+    servers.push({ urls: 'stun:stun.l.google.com:19302' });
   }
 
   return servers;

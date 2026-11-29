@@ -11,12 +11,10 @@ class WebRtcConfig {
   /// Generates a direct shareable web link that auto-fills the room ID.
   static String shareableRoomUrl(String roomId) => '$webBaseUrl/?room=$roomId';
 
-  /// Default fallback STUN servers (includes non-Google & port-443 STUN for restricted networks).
+  /// Default fallback STUN servers (lean list avoids slow ICE timeouts on restricted networks).
   static const List<Map<String, dynamic>> iceServers = [
+    {'urls': 'stun:stun.relay.metered.ca:80'},
     {'urls': 'stun:stun.cloudflare.com:3478'},
-    {'urls': 'stun:stun.nextcloud.com:443'},
-    {'urls': 'stun:stun.l.google.com:19302'},
-    {'urls': 'stun:stun1.l.google.com:19302'},
   ];
 
   /// Runtime STUN/TURN servers pushed dynamically by the signaling server.
@@ -28,13 +26,16 @@ class WebRtcConfig {
     }
   }
 
-  /// Active RTCPeerConnection configuration (uses server-provided TURN/STUN when available).
+  /// Active RTCPeerConnection configuration tuned for faster ICE gathering & stability.
   static Map<String, dynamic> get rtcConfiguration => {
         'iceServers': _dynamicIceServers ?? iceServers,
         'sdpSemantics': 'unified-plan',
+        'bundlePolicy': 'max-bundle',
+        'rtcpMuxPolicy': 'require',
+        'iceCandidatePoolSize': 4,
       };
 
-  /// Default getUserMedia constraints compatible with Android, iOS, and Web.
+  /// Balanced mobile/web media constraints (480p @ 24fps stays smooth & low-latency over TURN).
   static const Map<String, dynamic> mediaConstraints = {
     'audio': {
       'echoCancellation': true,
@@ -43,9 +44,9 @@ class WebRtcConfig {
     },
     'video': {
       'facingMode': 'user',
-      'width': {'ideal': 1280},
-      'height': {'ideal': 720},
-      'frameRate': {'ideal': 30},
+      'width': {'ideal': 640, 'max': 854},
+      'height': {'ideal': 480, 'max': 480},
+      'frameRate': {'ideal': 24, 'max': 24},
     },
   };
 }

@@ -9,6 +9,7 @@ enum CallConnectionState {
   waitingForPeer,
   connecting,
   connected,
+  reconnecting,
   peerDisconnected,
   roomFull,
   error,
@@ -46,6 +47,7 @@ class WebRtcService {
   void Function(RTCIceCandidate candidate)? onLocalIceCandidate;
   void Function(CallConnectionState state)? onConnectionStateChanged;
   VoidCallback? onRemoteStreamChanged;
+  VoidCallback? onIceRestartNeeded;
 
   bool get isMicMuted => _isMicMuted;
   bool get isCameraOff => _isCameraOff;
@@ -154,7 +156,10 @@ class WebRtcService {
         case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
           onConnectionStateChanged?.call(CallConnectionState.connected);
         case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+          onConnectionStateChanged?.call(CallConnectionState.reconnecting);
         case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+          onConnectionStateChanged?.call(CallConnectionState.reconnecting);
+          onIceRestartNeeded?.call();
         case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
           onConnectionStateChanged?.call(CallConnectionState.peerDisconnected);
         case RTCPeerConnectionState.RTCPeerConnectionStateNew:
@@ -170,9 +175,11 @@ class WebRtcService {
         onConnectionStateChanged?.call(CallConnectionState.connected);
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateChecking) {
         onConnectionStateChanged?.call(CallConnectionState.connecting);
-      } else if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
-          state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        onConnectionStateChanged?.call(CallConnectionState.peerDisconnected);
+      } else if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
+        onConnectionStateChanged?.call(CallConnectionState.reconnecting);
+      } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        onConnectionStateChanged?.call(CallConnectionState.reconnecting);
+        onIceRestartNeeded?.call();
       }
     };
   }
@@ -195,15 +202,25 @@ class WebRtcService {
     return offer;
   }
 
-  /// Processes an incoming SDP offer and returns the SDP answer.
+  /// Triggers an in-place ICE restart offer to recover from transient network drops.
+  Future<RTCSessionDescription?> createIceRestartOffer({
+    bool isVideoCall = true,
+  }) async {
+    if (_peerConnection == null || _isDisposed) return null;
+    final offer = await _peerConnection!.createOffer({
+      'iceRestart': true,
+      'offerToReceiveAudio': true,
+      'offerToReceiveVideo': isVideoCall,
+    });
+    await _peerConnection!.setLocalDescription(offer);
+    return offer;
+  }
+
+  /// Processes an incoming SDP offer (initial or ICE restart) and returns the SDP answer.
   Future<RTCSessionDescription> handleOffer(
     Map<String, dynamic> data, {
     bool isVideoCall = true,
   }) async {
-    // If a stale peer connection existed from a previous peer, reset it first
-    if (_peerConnection != null) {
-      await resetPeerConnection();
-    }
     await _ensurePeerConnection();
 
     final remoteDesc = RTCSessionDescription(

@@ -42,6 +42,8 @@ class _CallScreenState extends State<CallScreen> {
   bool _isCleaningUp = false;
   bool _isEnding = false;
   bool _wasConnected = false;
+  bool _isInitiator = false;
+  DateTime? _lastIceRestartAt;
   Timer? _disconnectCloseTimer;
 
   // Live call duration timer
@@ -117,16 +119,39 @@ class _CallScreenState extends State<CallScreen> {
       if (state == CallConnectionState.connected) {
         _wasConnected = true;
         _disconnectCloseTimer?.cancel();
+        _disconnectCloseTimer = null;
         _startDurationTimer();
-      } else if (state == CallConnectionState.peerDisconnected && _wasConnected) {
-        _disconnectCloseTimer?.cancel();
-        _disconnectCloseTimer = Timer(const Duration(seconds: 2), () {
-          if (mounted) {
+      } else if ((state == CallConnectionState.reconnecting ||
+              state == CallConnectionState.peerDisconnected) &&
+          _wasConnected) {
+        _disconnectCloseTimer ??= Timer(const Duration(seconds: 15), () {
+          if (mounted && _connectionState != CallConnectionState.connected) {
             _endCall(peerEnded: true);
           }
         });
       }
       setState(() => _connectionState = state);
+    };
+
+    _webrtc.onIceRestartNeeded = () async {
+      if (!_isInitiator || _isEnding || _isCleaningUp) return;
+      final now = DateTime.now();
+      if (_lastIceRestartAt != null &&
+          now.difference(_lastIceRestartAt!).inSeconds < 5) {
+        return;
+      }
+      _lastIceRestartAt = now;
+      try {
+        debugPrint('[CallScreen] Triggering ICE restart...');
+        final offer = await _webrtc.createIceRestartOffer(
+          isVideoCall: widget.isVideoCall,
+        );
+        if (offer != null && mounted) {
+          _signaling.sendOffer(widget.roomId, offer);
+        }
+      } catch (e) {
+        debugPrint('[CallScreen] ICE restart failed: $e');
+      }
     };
 
     _webrtc.onRemoteStreamChanged = () {
@@ -136,6 +161,7 @@ class _CallScreenState extends State<CallScreen> {
 
     _signaling.onRoomJoined = (roomId, peerCount, isInitiator) async {
       if (!mounted) return;
+      _isInitiator = isInitiator;
       if (isInitiator) {
         setState(() => _connectionState = CallConnectionState.connecting);
         try {
@@ -462,10 +488,11 @@ class _CallScreenState extends State<CallScreen> {
   (String label, Color dotColor) _statusPresentation() {
     return switch (_connectionState) {
       CallConnectionState.initializing => ('Initializing...', Colors.amber),
-      CallConnectionState.waitingForPeer => ('Waiting for peer...', Colors.amber),
+      CallConnectionState.waitingForPeer => ('Waiting...', Colors.amber),
       CallConnectionState.connecting => ('Connecting...', Colors.lightBlueAccent),
-      CallConnectionState.connected => ('Connected', Colors.greenAccent),
-      CallConnectionState.peerDisconnected => ('Peer disconnected', Colors.orangeAccent),
+      CallConnectionState.connected => (_formattedDuration(), Colors.greenAccent),
+      CallConnectionState.reconnecting => ('Reconnecting...', Colors.orangeAccent),
+      CallConnectionState.peerDisconnected => ('Disconnected', Colors.orangeAccent),
       CallConnectionState.roomFull => ('Room is full', Colors.redAccent),
       CallConnectionState.error => ('Connection issue', Colors.redAccent),
     };
@@ -558,9 +585,7 @@ class _CallScreenState extends State<CallScreen> {
                               const SizedBox(width: 8),
                               Flexible(
                                 child: Text(
-                                  _connectionState == CallConnectionState.connected
-                                      ? '$statusText • ${_formattedDuration()}'
-                                      : statusText,
+                                  statusText,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: Colors.white,
