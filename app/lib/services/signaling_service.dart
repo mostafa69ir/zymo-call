@@ -354,7 +354,7 @@ class SignalingService {
     authFields().then((auth) => _socket?.emit('call-accepted', {
       'deviceId': auth['deviceId'],
       'callerId': callerId,
-      'targetId': targetId,
+      'targetId': targetId.isNotEmpty ? targetId : (auth['personalId'] ?? ''),
       'roomId': roomId,
       'callUuid': callUuid,
       'callType': callType,
@@ -392,7 +392,7 @@ class SignalingService {
     authFields().then((auth) => _socket?.emit('call-rejected', {
       'deviceId': auth['deviceId'],
       'callerId': callerId,
-      'targetId': targetId,
+      'targetId': targetId.isNotEmpty ? targetId : (auth['personalId'] ?? ''),
       'roomId': roomId,
       'callUuid': callUuid,
       'reason': reason,
@@ -405,9 +405,10 @@ class SignalingService {
     required String roomId,
     required String callUuid,
   }) {
+    connect();
     authFields().then((auth) => _socket?.emit('cancel-call', {
       'deviceId': auth['deviceId'],
-      'callerId': callerId,
+      'callerId': callerId.isNotEmpty ? callerId : (auth['personalId'] ?? ''),
       'targetId': targetId,
       'roomId': roomId,
       'callUuid': callUuid,
