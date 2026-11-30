@@ -73,7 +73,6 @@ class _HomeScreenState extends State<HomeScreen> {
   // Outgoing call state
   String? _outgoingTargetId;
   String? _outgoingRoomId;
-  String? _outgoingCallUuid;
   bool _outgoingIsVideo = true;
   bool _isOutgoingDialogOpen = false;
   bool _enteringCallFromDialog = false;
@@ -377,7 +376,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _outgoingTargetId = targetId;
     _outgoingRoomId = roomId;
-    _outgoingCallUuid = callUuid;
     _outgoingIsVideo = isVideo;
 
     _callHistory.addLog(
@@ -775,7 +773,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     _outgoingTargetId = null;
     _outgoingRoomId = null;
-    _outgoingCallUuid = null;
   }
 
   void _showIncomingCallDialog({

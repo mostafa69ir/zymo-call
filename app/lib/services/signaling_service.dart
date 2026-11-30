@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../config/webrtc_config.dart';
+import 'user_identity_service.dart';
 
 typedef RoomJoinedCallback = void Function(
   String roomId,
@@ -88,7 +89,7 @@ class SignalingService {
         _emitRegisterUser();
       }
       if (_currentRoomId != null) {
-        _socket!.emit('join-room', {'roomId': _currentRoomId});
+        _emitJoinRoom(_currentRoomId!);
       }
     });
 
@@ -350,13 +351,34 @@ class SignalingService {
     String callType = 'video',
   }) {
     connect();
-    _socket?.emit('call-accepted', {
+    authFields().then((auth) => _socket?.emit('call-accepted', {
+      'deviceId': auth['deviceId'],
       'callerId': callerId,
-      'targetId': targetId,
+      'targetId': targetId.isNotEmpty ? targetId : (auth['personalId'] ?? ''),
       'roomId': roomId,
       'callUuid': callUuid,
       'callType': callType,
-    });
+    }));
+  }
+
+  /// Personal ID + device ID, so the server can verify who we are even before
+  /// `register-user` has completed (e.g. answering a call from a notification).
+  Future<Map<String, String>> authFields() async {
+    final deviceId = _deviceId ?? await UserIdentityService.getOrCreateDeviceId();
+    final personalId = _registeredPersonalId ?? await UserIdentityService.getPersonalId();
+    return {
+      'deviceId': deviceId,
+      if (personalId != null) 'personalId': personalId,
+    };
+  }
+
+  /// HTTP headers that authenticate uploads to /api/chat/upload.
+  Future<Map<String, String>> authHeaders() async {
+    final fields = await authFields();
+    return {
+      'X-Zymo-Device-Id': fields['deviceId'] ?? '',
+      'X-Zymo-Personal-Id': fields['personalId'] ?? '',
+    };
   }
 
   void rejectCall({
@@ -366,13 +388,15 @@ class SignalingService {
     required String callUuid,
     String reason = 'declined',
   }) {
-    _socket?.emit('call-rejected', {
+    connect();
+    authFields().then((auth) => _socket?.emit('call-rejected', {
+      'deviceId': auth['deviceId'],
       'callerId': callerId,
-      'targetId': targetId,
+      'targetId': targetId.isNotEmpty ? targetId : (auth['personalId'] ?? ''),
       'roomId': roomId,
       'callUuid': callUuid,
       'reason': reason,
-    });
+    }));
   }
 
   void cancelCall({
@@ -381,20 +405,30 @@ class SignalingService {
     required String roomId,
     required String callUuid,
   }) {
-    _socket?.emit('cancel-call', {
-      'callerId': callerId,
+    connect();
+    authFields().then((auth) => _socket?.emit('cancel-call', {
+      'deviceId': auth['deviceId'],
+      'callerId': callerId.isNotEmpty ? callerId : (auth['personalId'] ?? ''),
       'targetId': targetId,
       'roomId': roomId,
       'callUuid': callUuid,
-    });
+    }));
   }
 
   void joinRoom(String roomId) {
     _currentRoomId = roomId;
     connect();
     if (_socket?.connected == true) {
-      _socket!.emit('join-room', {'roomId': roomId});
+      _emitJoinRoom(roomId);
     }
+  }
+
+  void _emitJoinRoom(String roomId) {
+    authFields().then((auth) {
+      // Skip if we left or switched rooms while reading credentials.
+      if (_currentRoomId != roomId) return;
+      _socket?.emit('join-room', {'roomId': roomId, ...auth});
+    });
   }
 
   void sendOffer(String roomId, RTCSessionDescription offer) {

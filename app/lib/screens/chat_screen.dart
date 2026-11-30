@@ -161,9 +161,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
       final mimeType = _guessMimeType(file.name);
       final uploadUri = Uri.parse('${WebRtcConfig.signalingServerUrl}/api/chat/upload');
+      final authHeaders = await SignalingService.instance.authHeaders();
       final response = await http.post(
         uploadUri,
-        headers: {'Content-Type': 'application/json'},
+        headers: {'Content-Type': 'application/json', ...authHeaders},
         body: jsonEncode({
           'fileName': file.name,
           'mimeType': mimeType,
@@ -171,6 +172,14 @@ class _ChatScreenState extends State<ChatScreen> {
         }),
       );
 
+      if (response.statusCode == 415) {
+        _showSnack('This file type is not supported. Try a photo, video, audio, PDF or document.');
+        return;
+      }
+      if (response.statusCode == 429) {
+        _showSnack('Too many uploads. Please wait a few minutes.');
+        return;
+      }
       if (response.statusCode != 200) {
         _showSnack('Upload failed (${response.statusCode}). Please try again.');
         return;
