@@ -13,6 +13,7 @@ import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
+import '../services/update_checker.dart';
 import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
 import '../theme/app_theme.dart';
@@ -75,6 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _outgoingRoomId;
   bool _outgoingIsVideo = true;
   bool _isOutgoingDialogOpen = false;
+  UpdateChecker? _updateChecker;
   bool _enteringCallFromDialog = false;
 
   // Incoming call dialog state
@@ -89,6 +91,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _contacts.changes.addListener(_refresh);
     _callHistory.changes.addListener(_refresh);
     _setupSignalingAndPush();
+    _updateChecker = UpdateChecker(onUpdateAvailable: _showUpdateAvailable)..start();
 
     if (widget.initialChatPeerId != null && !_handledInitialChat) {
       _handledInitialChat = true;
@@ -323,7 +326,25 @@ class _HomeScreenState extends State<HomeScreen> {
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
     _searchController.dispose();
+    _updateChecker?.dispose();
     super.dispose();
+  }
+
+  void _showUpdateAvailable(int latestBuild) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('A new version of Zymo Call is available.'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 30),
+          action: SnackBarAction(
+            label: 'Update',
+            onPressed: () => UpdateChecker.applyUpdate(),
+          ),
+        ),
+      );
   }
 
   void _showSnackBar(String message) {
