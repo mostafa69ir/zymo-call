@@ -85,12 +85,20 @@ function firstForwardedIp(headerValue) {
   return String(headerValue).split(',')[0].trim() || null;
 }
 
+// Real visitor IP. Behind Cloudflare every request arrives from a Cloudflare edge IP, so we
+// use CF-Connecting-IP (set by Cloudflare, overwriting any client-supplied value) when present.
+function clientIpFromHeaders(headers, fallback) {
+  const cfIp = headers['cf-connecting-ip'];
+  if (cfIp && typeof cfIp === 'string') return cfIp.trim();
+  return firstForwardedIp(headers['x-forwarded-for']) || fallback || 'unknown';
+}
+
 function socketIp(socket) {
-  return (
-    firstForwardedIp(socket.handshake.headers['x-forwarded-for']) ||
-    socket.handshake.address ||
-    'unknown'
-  );
+  return clientIpFromHeaders(socket.handshake.headers, socket.handshake.address);
+}
+
+function requestIp(req) {
+  return clientIpFromHeaders(req.headers, req.ip);
 }
 
 function cleanupOldUploads() {
@@ -350,7 +358,7 @@ app.post('/api/chat/upload', (req, res) => {
       return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED' });
     }
 
-    const ip = req.ip || 'unknown';
+    const ip = requestIp(req);
     if (
       !rateLimit(`upload:ip:${ip}`, 60, 10 * 60 * 1000) ||
       !rateLimit(`upload:user:${personalId}`, 30, 10 * 60 * 1000)
@@ -437,7 +445,7 @@ function handleDeployRequest(req, res) {
   // Header only: secrets in URLs end up in access logs and browser history.
   const providedSecret = String(req.headers['x-deploy-secret'] || '');
 
-  if (!rateLimit(`deploy:ip:${req.ip || 'unknown'}`, 10, 15 * 60 * 1000)) {
+  if (!rateLimit(`deploy:ip:${requestIp(req)}`, 10, 15 * 60 * 1000)) {
     return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
   }
 
