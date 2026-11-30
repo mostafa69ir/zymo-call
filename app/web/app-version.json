@@ -1,0 +1,14 @@
+{
+  "android": {
+    "build": 10,
+    "version": "2.5.3",
+    "url": "https://zymoweb.com/downloads/ZymoCall-v2.5.3.apk",
+    "notes": ""
+  },
+  "ios": {
+    "build": 0,
+    "version": "",
+    "url": "",
+    "notes": ""
+  }
+}

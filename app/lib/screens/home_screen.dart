@@ -10,6 +10,7 @@ import '../config/app_info.dart';
 import '../services/call_history_service.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
+import '../services/native_update_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
@@ -91,7 +92,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _contacts.changes.addListener(_refresh);
     _callHistory.changes.addListener(_refresh);
     _setupSignalingAndPush();
-    _updateChecker = UpdateChecker(onUpdateAvailable: _showUpdateAvailable)..start();
+    _updateChecker = UpdateChecker(
+      onUpdateAvailable: _showUpdateAvailable,
+      onNativeUpdateAvailable: _showNativeUpdateAvailable,
+    )..start();
 
     if (widget.initialChatPeerId != null && !_handledInitialChat) {
       _handledInitialChat = true;
@@ -345,6 +349,46 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       );
+  }
+
+  /// Returns false when now is not a good moment (another screen or a call
+  /// dialog is open); the checker will try again later.
+  bool _showNativeUpdateAvailable(NativeRelease release) {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (_isIncomingDialogOpen || _isOutgoingDialogOpen || (route != null && !route.isCurrent)) {
+      return false;
+    }
+    final newVersion = release.version.isNotEmpty ? release.version : 'build ${release.build}';
+    final message = StringBuffer(
+      'Zymo Call $newVersion is available. You have ${AppInfo.fullVersion}.',
+    );
+    if (release.notes.isNotEmpty) {
+      message
+        ..write('\n\n')
+        ..write(release.notes);
+    }
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Update available'),
+        content: Text(message.toString()),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              NativeUpdateService.openDownload(release.url);
+            },
+            child: const Text('Download'),
+          ),
+        ],
+      ),
+    );
+    return true;
   }
 
   void _showSnackBar(String message) {
