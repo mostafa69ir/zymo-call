@@ -13,6 +13,7 @@ import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
+import '../services/secure_messaging.dart';
 import '../services/webrtc_service.dart';
 
 class CallScreen extends StatefulWidget {
@@ -281,14 +282,17 @@ class _CallScreenState extends State<CallScreen> {
                     text: text,
                     timestampMs: DateTime.now().millisecondsSinceEpoch,
                   );
+                  final error = await SecureMessaging.send(msg);
+                  if (error != null) {
+                    controller.text = text;
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(error), behavior: SnackBarBehavior.floating),
+                      );
+                    }
+                    return;
+                  }
                   await _chatStorage.addMessage(msg, myPersonalId: myId);
-                  _signaling.sendMessage(
-                    id: msg.id,
-                    fromId: msg.fromId,
-                    toId: msg.toId,
-                    text: msg.text,
-                    timestampMs: msg.timestampMs,
-                  );
                 }
 
                 return Column(

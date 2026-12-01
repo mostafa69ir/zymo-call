@@ -38,6 +38,7 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif',
   '.mp4', '.mov', '.webm', '.m4a', '.mp3', '.aac', '.ogg', '.opus', '.wav',
   '.pdf', '.txt', '.zip', '.rar', '.7z',
+  '.enc', // end-to-end encrypted attachment (opaque to the server)
   '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
 ]);
 const INLINE_UPLOAD_EXTENSIONS = new Set([
@@ -185,6 +186,33 @@ function resolveIdentity(socket, payload, idField) {
   const claimedId = String((payload && payload[idField]) || '').trim();
   const deviceId = String((payload && payload.deviceId) || '').trim();
   return isAuthenticated(claimedId, deviceId) ? claimedId : null;
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end encryption helpers
+// ---------------------------------------------------------------------------
+
+const B64_32_BYTES_REGEX = /^[A-Za-z0-9+/]{43}=$/; // base64 of exactly 32 bytes
+const MAX_ENVELOPE_CIPHERTEXT_B64 = 24000; // ~18 KB of encrypted text + file metadata
+
+/** X25519 public key: base64, exactly 32 bytes. */
+function isValidIdentityKey(key) {
+  return typeof key === 'string' && B64_32_BYTES_REGEX.test(key);
+}
+
+/**
+ * Validates an encrypted message envelope. The server can't read it; it only checks the shape
+ * so it can't be abused to store arbitrary large blobs.
+ */
+function sanitizeEnvelope(enc) {
+  if (!enc || typeof enc !== 'object' || enc.v !== 1) return null;
+  const b64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  const { spk, epk, n, ct, tag } = enc;
+  if (!isValidIdentityKey(spk) || !isValidIdentityKey(epk)) return null;
+  if (typeof n !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(n)) return null; // 12-byte nonce
+  if (typeof tag !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(tag)) return null; // 16-byte tag
+  if (typeof ct !== 'string' || !ct.length || ct.length > MAX_ENVELOPE_CIPHERTEXT_B64 || !b64.test(ct)) return null;
+  return { v: 1, spk, epk, n, ct, tag };
 }
 
 /** True only when `deviceId` is the registered owner of `personalId`. */
@@ -692,9 +720,14 @@ io.on('connection', (socket) => {
     }
 
     const base = existing || {};
+    const identityKey = payload && payload.identityKey;
+    if (identityKey && isValidIdentityKey(identityKey) && base.identityKey && base.identityKey !== identityKey) {
+      console.warn(`[E2EE] Identity key for ${personalId} changed by its owner device`);
+    }
     const profile = {
       personalId,
       ownerDeviceId: deviceId,
+      identityKey: isValidIdentityKey(identityKey) ? identityKey : base.identityKey || null,
       socketId: socket.id,
       fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : base.fcmToken || null,
       apnsVoipToken:
@@ -733,6 +766,22 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Public identity key of another user, for end-to-end encryption.
+  // Clients pin the first key they see per contact and refuse silent changes.
+  socket.on('get-identity-key', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const requester = String(socket.data.personalId || '').trim();
+    if (!requester) return ack({ ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`key:user:${requester}`, 120, 60 * 1000) || !rateLimit(`key:ip:${ip}`, 300, 60 * 1000)) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    const personalId = String((payload && payload.personalId) || '').trim();
+    if (!PERSONAL_ID_REGEX.test(personalId)) return ack({ ok: false, error: 'INVALID_PERSONAL_ID' });
+    const profile = users.get(personalId);
+    if (!profile) return ack({ ok: false, error: 'USER_NOT_FOUND' });
+    return ack({ ok: true, personalId, identityKey: profile.identityKey || null });
+  });
+
   socket.on('send-message', async (payload, ack) => {
     // The sender is always the Personal ID this socket registered with, never what the client claims.
     const fromId = String(socket.data.personalId || '').trim();
@@ -748,39 +797,32 @@ io.on('connection', (socket) => {
       return;
     }
     const toId = String((payload && payload.toId) || '').trim();
-    const text = String((payload && payload.text) || '').trim();
-    let attachmentUrl = payload && payload.attachmentUrl ? String(payload.attachmentUrl).trim() : null;
-    // Attachments must point to our own upload folder, not to arbitrary (phishing) links.
-    if (attachmentUrl && !attachmentUrl.startsWith('https://call.zymoweb.com/uploads/')) {
-      attachmentUrl = null;
-    }
-    const attachmentName = payload && payload.attachmentName ? String(payload.attachmentName).trim().slice(0, 180) : null;
-    const attachmentMime = payload && payload.attachmentMime ? String(payload.attachmentMime).trim().slice(0, 120) : null;
-    const attachmentSize = payload && payload.attachmentSize ? Number(payload.attachmentSize) : null;
-    const id = String((payload && payload.id) || crypto.randomUUID());
+    const id = String((payload && payload.id) || crypto.randomUUID()).slice(0, 64);
     const timestampMs = Number((payload && payload.timestampMs) || Date.now());
 
-    if (!PERSONAL_ID_REGEX.test(fromId) || !PERSONAL_ID_REGEX.test(toId) || (!text && !attachmentUrl)) {
+    if (!PERSONAL_ID_REGEX.test(fromId) || !PERSONAL_ID_REGEX.test(toId)) {
       if (typeof ack === 'function') ack({ ok: false, error: 'INVALID_MESSAGE' });
       return;
     }
 
-    const msg = {
-      id,
-      fromId,
-      toId,
-      text: text.slice(0, 4000),
-      attachmentUrl,
-      attachmentName,
-      attachmentMime,
-      attachmentSize,
-      timestampMs,
-    };
+    // End-to-end encrypted messages only: the server never sees text or file details.
+    const enc = sanitizeEnvelope(payload && payload.enc);
+    if (!enc) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'ENCRYPTION_REQUIRED' });
+      return;
+    }
+
+    const msg = { id, fromId, toId, enc, timestampMs };
 
     const targetProfile = users.get(toId);
     if (!targetProfile) {
       // Don't queue messages for IDs nobody owns (prevents filling the disk with junk queues).
       if (typeof ack === 'function') ack({ ok: false, error: 'USER_NOT_FOUND' });
+      return;
+    }
+    if (!targetProfile.identityKey) {
+      // Recipient is still on an app version without encryption.
+      if (typeof ack === 'function') ack({ ok: false, error: 'RECIPIENT_NOT_UPGRADED' });
       return;
     }
     const targetSocket = getLiveSocket(targetProfile.socketId);
@@ -803,11 +845,8 @@ io.on('connection', (socket) => {
     }
     schedulePersistOfflineMessages();
 
-    const previewText =
-      msg.text ||
-      (attachmentMime && attachmentMime.startsWith('image/')
-        ? '📷 Photo'
-        : `📎 ${attachmentName || 'File'}`);
+    // Content is end-to-end encrypted, so notifications only say that a message arrived.
+    const previewText = 'New message';
     await sendChatMessagePush(targetProfile, {
       fromId,
       text: previewText,

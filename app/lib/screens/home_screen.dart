@@ -10,8 +10,10 @@ import '../config/app_info.dart';
 import '../services/call_history_service.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
+import '../services/e2ee_service.dart';
 import '../services/native_update_service.dart';
 import '../services/push_callkit_service.dart';
+import '../services/secure_messaging.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/update_checker.dart';
@@ -155,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> {
     };
 
     _signaling.onNewMessage = (data) async {
-      final msg = ChatMessage.fromJson(data);
+      final msg = await SecureMessaging.receive(data, myId: widget.personalId);
       final added = await _chatStorage.addMessage(
         msg,
         myPersonalId: widget.personalId,
@@ -266,6 +268,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _initDeviceAndRegister() async {
     _deviceId = await UserIdentityService.getOrCreateDeviceId();
+    // End-to-end encryption key; its public half is registered with the server.
+    final identityKey = await E2eeService.instance.ensureIdentity();
+    _signaling.setIdentityKey(identityKey);
     if (!mounted) return;
     _registerWithServer(
       fcmToken: _pushCallKit.fcmToken,

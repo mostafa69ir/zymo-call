@@ -14,6 +14,8 @@ class ChatMessage {
     this.attachmentName,
     this.attachmentMime,
     this.attachmentSize,
+    this.attachmentKey,
+    this.attachmentNonce,
   });
 
   final String id;
@@ -25,6 +27,14 @@ class ChatMessage {
   final String? attachmentName;
   final String? attachmentMime;
   final int? attachmentSize;
+
+  /// AES-256-GCM key / nonce (base64) of an end-to-end encrypted attachment.
+  /// Stored only on this device; the server only has the encrypted file.
+  final String? attachmentKey;
+  final String? attachmentNonce;
+
+  bool get isEncryptedAttachment =>
+      hasAttachment && attachmentKey != null && attachmentNonce != null;
 
   bool get hasAttachment =>
       attachmentUrl != null && attachmentUrl!.isNotEmpty;
@@ -58,6 +68,8 @@ class ChatMessage {
         if (attachmentName != null) 'attachmentName': attachmentName,
         if (attachmentMime != null) 'attachmentMime': attachmentMime,
         if (attachmentSize != null) 'attachmentSize': attachmentSize,
+        if (attachmentKey != null) 'attachmentKey': attachmentKey,
+        if (attachmentNonce != null) 'attachmentNonce': attachmentNonce,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -72,6 +84,8 @@ class ChatMessage {
       attachmentName: json['attachmentName']?.toString(),
       attachmentMime: json['attachmentMime']?.toString(),
       attachmentSize: (json['attachmentSize'] as num?)?.toInt(),
+      attachmentKey: json['attachmentKey']?.toString(),
+      attachmentNonce: json['attachmentNonce']?.toString(),
     );
   }
 }
