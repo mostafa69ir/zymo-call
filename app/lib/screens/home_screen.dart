@@ -158,6 +158,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _signaling.onNewMessage = (data) async {
       final msg = await SecureMessaging.receive(data, myId: widget.personalId);
+      if (msg == null) return;
       final added = await _chatStorage.addMessage(
         msg,
         myPersonalId: widget.personalId,

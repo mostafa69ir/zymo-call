@@ -73,7 +73,7 @@ Each file is encrypted with a fresh random AES-256-GCM key and uploaded as an op
 ### Identity verification
 
 - **Trust on first use (TOFU):** the first identity key seen for a contact is pinned on the device.
-- **Key change:** if a contact's key later differs from the pinned key, incoming and outgoing messages are **blocked** and the user is warned. There is not yet an in-app way to accept a changed key (for example after a contact reinstalls); this is planned.
+- **Key change:** if a contact's key later differs from the pinned key, sending is **blocked**, incoming messages are **held** unread, and the chat shows a warning. The user can review the new safety number and, after comparing it with the contact, accept the new key; held messages are then decrypted and shown. Nothing is trusted silently.
 - **Safety number:** both users can compare a 60-digit code (SHA-256 of both IDs and public keys, shown as 12 groups of 5 digits) in person or over a call to rule out a man-in-the-middle.
 
 ### Calls

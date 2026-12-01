@@ -34,8 +34,9 @@ class SecureMessaging {
     }
     final pin = await _e2ee.checkAndPin(msg.toId, peerKey);
     if (pin == KeyPinStatus.changed) {
+      await _e2ee.markPending(msg.toId, peerKey);
       return "ID ${msg.toId}'s security code has changed, so the message was not sent. "
-          'Verify their security code before messaging.';
+          'Tap the shield icon at the top of the chat to review it.';
     }
 
     final envelope = await E2eeCrypto.seal(
@@ -68,7 +69,9 @@ class SecureMessaging {
 
   /// Turns an incoming `new-message` payload into a [ChatMessage].
   /// Messages that fail verification become a visible warning instead.
-  static Future<ChatMessage> receive(Map<String, dynamic> data, {required String myId}) async {
+  /// Returns null when the message is held silently because a warning about
+  /// the sender's changed security code is already showing.
+  static Future<ChatMessage?> receive(Map<String, dynamic> data, {required String myId}) async {
     final id = '${data['id'] ?? ''}';
     final fromId = '${data['fromId'] ?? ''}';
     final toId = '${data['toId'] ?? myId}';
@@ -84,10 +87,20 @@ class SecureMessaging {
 
     final envelope = Map<String, dynamic>.from(enc);
     final senderKey = '${envelope['spk'] ?? ''}';
+    if (senderKey.length != 44) return notice('🔒 This message could not be decrypted.');
     final pin = await _e2ee.checkAndPin(fromId, senderKey);
     if (pin == KeyPinStatus.changed) {
-      return notice("⚠️ Message blocked: ID $fromId's security code has changed. "
-          'Verify their security code before trusting new messages.');
+      final isNewWarning =
+          await _e2ee.holdMessage(fromId, senderKey, Map<String, dynamic>.from(data));
+      if (!isNewWarning) return null;
+      return ChatMessage(
+        id: 'keychange-$fromId-$senderKey',
+        fromId: fromId,
+        toId: toId,
+        text: "⚠️ ID $fromId's security code has changed. Their messages are on hold "
+            'until you review the new code (shield icon at the top of the chat).',
+        timestampMs: timestampMs,
+      );
     }
 
     try {
@@ -104,6 +117,18 @@ class SecureMessaging {
     } on E2eeException {
       return notice('🔒 This message could not be decrypted.');
     }
+  }
+
+  /// Accepts [peerId]'s new security code and decrypts the messages that were
+  /// held while it waited for review.
+  static Future<List<ChatMessage>> acceptNewKey(String peerId, {required String myId}) async {
+    final held = await _e2ee.acceptPendingKey(peerId);
+    final out = <ChatMessage>[];
+    for (final data in held) {
+      final msg = await receive(data, myId: myId);
+      if (msg != null) out.add(msg);
+    }
+    return out;
   }
 
   /// Downloads and decrypts an encrypted attachment.
