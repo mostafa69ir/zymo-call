@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../config/app_info.dart';
 import '../theme/app_theme.dart';
@@ -7,6 +8,16 @@ import '../widgets/zymo_logo.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
+
+  Future<void> _openSource(BuildContext context) async {
+    final opened = await launchUrl(
+      Uri.parse(AppInfo.sourceCode),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && context.mounted) {
+      await _copy(context, AppInfo.sourceCode, 'Source code link');
+    }
+  }
 
   Future<void> _copy(BuildContext context, String value, String label) async {
     await Clipboard.setData(ClipboardData(text: value));
@@ -122,6 +133,14 @@ class AboutScreen extends StatelessWidget {
                             onPressed: () => _copy(context, AppInfo.email, 'Email'),
                           ),
                           onTap: () => _copy(context, AppInfo.email, 'Email'),
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.code_rounded, color: AppTheme.emerald),
+                          title: const Text('Source code'),
+                          subtitle: const Text('Free software · ${AppInfo.license}'),
+                          trailing: const Icon(Icons.open_in_new_rounded, size: 19),
+                          onTap: () => _openSource(context),
                         ),
                       ],
                     ),
