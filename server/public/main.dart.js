@@ -100595,7 +100595,7 @@ j=A.aD("Zymo Call",o,o,o,j==null?o:j.ti(B.az),o,o)
 s=B.a1.ct(0.14)
 r=A.c2(20)
 q=k.at
-s=A.c7(o,A.aD("Version 2.6.0 (Build 11)",o,o,o,q==null?o:q.auO(B.a1,B.az),o,o),B.n,o,o,new A.c3(s,o,o,r,o,o,B.aa),o,o,o,B.IA,o,o,o)
+s=A.c7(o,A.aD("Version 2.6.1 (Build 12)",o,o,o,q==null?o:q.auO(B.a1,B.az),o,o),B.n,o,o,new A.c3(s,o,o,r,o,o,B.aa),o,o,o,B.IA,o,o,o)
 k=k.z
 if(k==null)k=o
 else{r=m.rx
@@ -101997,7 +101997,7 @@ if(n)n="Enabled for this browser"
 else n=A.b43()?"On iPhone: Share \u2192 Add to Home Screen first":"Tap to enable push notifications"
 n=A.aD(n,p,p,p,A.c5(p,p,o,p,p,p,p,p,p,p,p,p,p,p,p,p,p,!0,p,p,p,p,p,p,p,p),p,p)
 s.push(A.kD(p,m,q.ch||q.CW||!A.b44()?p:q.gahr(),p,n,p,B.a0M,p))
-s.push(A.kD(p,A.e5(B.JJ,o,p,p),new A.axL(q),p,A.aD("Version 2.6.0 \u2022 Mostafa Khadem Hosseini",p,p,p,A.c5(p,p,o,p,p,p,p,p,p,p,p,p,p,p,p,p,p,!0,p,p,p,p,p,p,p,p),p,p),p,B.Cw,p))
+s.push(A.kD(p,A.e5(B.JJ,o,p,p),new A.axL(q),p,A.aD("Version 2.6.1 \u2022 Mostafa Khadem Hosseini",p,p,p,A.c5(p,p,o,p,p,p,p,p,p,p,p,p,p,p,p,p,p,!0,p,p,p,p,p,p,p,p),p,p),p,B.Cw,p))
 n=A.a_([null,0],t.LO,t.S)
 m=s.length
 return new A.Cc(new A.aof(!0,!0,!0,s,n),B.pi,B.ag,!1,p,p,B.nG,!1,p,p,m,B.ar,p,p,B.L,B.aP,p)},
@@ -102035,7 +102035,7 @@ o=A.c2(24)
 n=B.a0.ct(0.14)
 m=A.c2(24)
 l=t.p
-r=A.c7(j,A.de(new A.bp(B.IT,new A.df(B.nZ,A.dk(A.b([B.a2H,B.BV,B.a0N,B.j9,p,B.BV,A.kx(!1,o,!0,A.c7(j,A.cU(A.b([A.aD("Your Personal ID: "+k.a.c,j,j,j,B.a_P,j,j),B.cc,B.Ky],l),B.z,B.v,B.a2,0),B.n,j,j,new A.c3(n,j,j,m,j,j,B.aa),j,j,j,B.IM,j,j,j),j,!0,j,j,j,j,j,j,j,j,j,k.gHa(),j,j,j,j,j),B.W1,A.cU(A.b([A.e5(B.q_,q,j,14),B.j8,A.aD("Peer-to-peer WebRTC \u2022 v2.6.0 (11)",j,j,j,A.c5(j,j,q,j,j,j,j,j,j,j,j,12,j,j,j,j,j,!0,j,j,j,j,j,j,j,j),j,j)],l),B.z,B.v,B.a2,0)],l),B.z,B.v,B.a2),j),j),j,j),B.n,r,j,j,j,j,j,j,j,j,j)}return A.rS(j,j,A.cU(A.b([h,new A.Tl(1,1,s,j),A.f1(r,1)],t.p),B.z,B.v,B.a3,0),j,j)}}
+r=A.c7(j,A.de(new A.bp(B.IT,new A.df(B.nZ,A.dk(A.b([B.a2H,B.BV,B.a0N,B.j9,p,B.BV,A.kx(!1,o,!0,A.c7(j,A.cU(A.b([A.aD("Your Personal ID: "+k.a.c,j,j,j,B.a_P,j,j),B.cc,B.Ky],l),B.z,B.v,B.a2,0),B.n,j,j,new A.c3(n,j,j,m,j,j,B.aa),j,j,j,B.IM,j,j,j),j,!0,j,j,j,j,j,j,j,j,j,k.gHa(),j,j,j,j,j),B.W1,A.cU(A.b([A.e5(B.q_,q,j,14),B.j8,A.aD("Peer-to-peer WebRTC \u2022 v2.6.1 (12)",j,j,j,A.c5(j,j,q,j,j,j,j,j,j,j,j,12,j,j,j,j,j,!0,j,j,j,j,j,j,j,j),j,j)],l),B.z,B.v,B.a2,0)],l),B.z,B.v,B.a2),j),j),j,j),B.n,r,j,j,j,j,j,j,j,j,j)}return A.rS(j,j,A.cU(A.b([h,new A.Tl(1,1,s,j),A.f1(r,1)],t.p),B.z,B.v,B.a3,0),j,j)}}
 A.ayE.prototype={
 $1(a){var s,r=this.a
 if(r.c!=null){s=r.a.w
@@ -103646,7 +103646,7 @@ p=3
 s=6
 return A.k(A.Tc(),$async$mh)
 case 6:l=c
-if(l!=null){h=A.iM("11",null)
+if(l!=null){h=A.iM("12",null)
 if(h==null)h=0
 h=l<=h}else h=!0
 if(h){n=[1]
@@ -103657,7 +103657,7 @@ case 7:k=c
 j=A.h7(k.a.h(0,"zymo_update_attempted_build"))
 s=a&&!J.d(j,l)&&!A.b3U()?8:9
 break
-case 8:h=A.iM("11",null)
+case 8:h=A.iM("12",null)
 if(h==null)h=0
 A.fg().$1("[Update] Build "+A.j(l)+" available (running "+h+"), reloading")
 s=10
