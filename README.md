@@ -1,161 +1,122 @@
-# Zymo Call — Cross-Platform P2P Video Calling (`call.zymoweb.com`)
+# Zymo Call
 
-A unified **peer-to-peer (P2P) 1-on-1 WebRTC video calling** solution built with **Flutter** (iOS, Android, and Web) and a **Node.js + Socket.io** signaling & static web server designed for **cPanel (Phusion Passenger)** at `https://call.zymoweb.com`.
+**Private video calls and end-to-end encrypted messaging that work where mainstream apps are blocked.**
 
-Supports any-to-any calling: **iOS ↔ iOS**, **Android ↔ Android**, **iOS ↔ Android**, **Mobile ↔ Web**, and **Web ↔ Web**.
+Zymo Call is a cross-platform (Web/PWA, Android, iOS) calling and messaging app built with Flutter and WebRTC. It was created for people in Iran, where FaceTime, WhatsApp calls and many other services are blocked or throttled. A single self-hosted server on an ordinary domain is enough for people to reach each other — no VPN required.
+
+Live instance: <https://call.zymoweb.com> · Downloads: <https://zymoweb.com/downloads/>
 
 ---
 
-## Project Structure
+## Features
+
+- **1-on-1 video and voice calls** over WebRTC (peer-to-peer, with TURN fallback on port 443 for restrictive networks).
+- **End-to-end encrypted chat and file sharing.** Messages and attachments are encrypted on the device; the server only relays ciphertext. See [SECURITY.md](SECURITY.md) for the protocol.
+- **Safety numbers** to verify a contact's identity key, with trust-on-first-use key pinning and blocking on key change.
+- **Personal IDs** instead of phone numbers — no SIM, email or account with a third party needed.
+- **Any-to-any:** Web ↔ Android ↔ iOS.
+- **Installable PWA** with automatic updates, plus native Android APK and iOS builds that prompt when a new version is available.
+- **Push wake-up** for incoming calls (Web Push, FCM, APNs VoIP) — optional.
+- **Privacy-preserving notifications:** push payloads never contain message content, only "New message".
+
+## Why it works under censorship
+
+Zymo Call deliberately avoids depending on large, well-known platforms that are easy to block. Signaling runs over Socket.io (WebSocket with HTTP long-polling fallback) on standard HTTPS, and media relays use TURN over TLS on port 443. Anyone can run their own instance on a new domain, so blocking one server does not block the project.
+
+## Architecture
+
+```text
+┌──────────────┐   Socket.io (HTTPS/WSS)   ┌──────────────────────────┐
+│ Flutter app  │ ◄───────────────────────► │ Node.js server           │
+│ Web/Android/ │    signaling, ciphertext  │ - signaling & ID registry│
+│ iOS          │    relay, key directory   │ - static host for PWA    │
+└──────┬───────┘                           │ - encrypted file uploads │
+       │                                   │ - push wake-up (optional)│
+       │  WebRTC media (DTLS-SRTP)         └──────────────────────────┘
+       ▼
+  peer device (direct, or via TURN relay)
+```
 
 ```text
 zymo-call/
-├── server/                       # Node.js signaling + Flutter Web static host
-│   ├── index.js                  # Express + Socket.io server (PORT || 3000)
-│   ├── package.json              # express, socket.io, cors
-│   └── public/                   # Destination for `flutter build web` output
-└── app/                          # Unified Flutter codebase (Android, iOS, Web)
-    ├── pubspec.yaml
-    ├── lib/
-    │   ├── main.dart             # Material 3 light/dark theme + ?room= deep-link parser
-    │   ├── config/
-    │   │   └── webrtc_config.dart # Domain & Google STUN servers
-    │   ├── services/
-    │   │   ├── signaling_service.dart # Socket.io client (websocket + polling)
-    │   │   └── webrtc_service.dart    # Media streams, permissions, RTCPeerConnection
-    │   └── screens/
-    │       ├── home_screen.dart  # Create Room (6-digit ID + link) & Join Room
-    │       └── call_screen.dart  # Full-screen remote, draggable PiP, controls
-    ├── web/
-    │   ├── index.html
-    │   └── manifest.json
-    ├── android/app/src/main/AndroidManifest.xml
-    └── ios/Runner/Info.plist
+├── app/                 Flutter app (lib/, web/, android/, ios/, test/)
+│   └── lib/services/    e2ee_crypto.dart, e2ee_service.dart, secure_messaging.dart,
+│                        signaling_service.dart, webrtc_service.dart, ...
+├── server/              Node.js + Express + Socket.io
+│   ├── index.js         signaling, identity, uploads, deploy hook
+│   ├── push_service.js  Web Push / FCM / APNs
+│   ├── tests/           security regression tests
+│   └── public/          compiled Flutter web build
+├── docs/DEPLOYMENT.md   detailed cPanel / push setup guide
+├── RELEASING.md         release checklist
+└── SECURITY.md          encryption protocol and vulnerability reporting
 ```
 
----
+## Getting started
 
-## Phase 1: Build Flutter Web & Copy to `/server/public`
+### Requirements
 
-1. Make sure Flutter SDK (3.19+) is installed and Web is enabled:
-   ```bash
-   flutter config --enable-web
-   ```
-2. Install packages and initialize any missing platform runner files (if building on a fresh machine):
-   ```bash
-   cd app
-   flutter pub get
-   ```
-   > **Note:** If you haven't generated the full Xcode/Gradle wrapper files yet, run `flutter create . --platforms=android,ios,web` inside `app/` — it will fill in boilerplate without overwriting your `lib/`, `AndroidManifest.xml`, `Info.plist`, or `web/index.html` (or back them up first just in case).
-3. Build the production Flutter Web bundle:
-   ```bash
-   flutter build web --release
-   ```
-4. Copy the compiled web assets into `server/public/`:
-   - **Windows (PowerShell):**
-     ```powershell
-     Copy-Item -Path .\build\web\* -Destination ..\server\public\ -Recurse -Force
-     ```
-   - **macOS / Linux:**
-     ```bash
-     cp -R build/web/* ../server/public/
-     ```
+- Flutter 3.19+ (with web enabled)
+- Node.js 18+
 
----
-
-## Phase 2: Deploy `/server` to cPanel (`https://call.zymoweb.com`)
-
-1. Open **cPanel → File Manager** and navigate to your subdomain folder:
-   `/home/<cpanel-user>/call.zymoweb.com` (or `/call.zymoweb.com`).
-2. Upload the contents of `server/`:
-   - `index.js`
-   - `package.json`
-   - `public/` (containing the entire Flutter Web build output, including `index.html` and `flutter_bootstrap.js`)
-   - *Do not upload `node_modules/` — cPanel will install them cleanly on the server.*
-3. Open **cPanel → Setup Node.js App**:
-   - Click **Create Application** (or edit your existing app for `call.zymoweb.com`).
-   - **Node.js version:** `18.x` or `20.x` (or latest LTS available).
-   - **Application mode:** `Production`.
-   - **Application root:** `call.zymoweb.com`.
-   - **Application URL:** `call.zymoweb.com`.
-   - **Application startup file:** `index.js`.
-   - Click **Save**, then click **Run NPM Install**.
-   - Click **Restart** to start the server.
-4. Verify the deployment:
-   - Open `https://call.zymoweb.com/health` in your browser.
-   - Expected JSON response:
-     ```json
-     {
-       "status": "ok",
-       "service": "WebRTC Signaling & Web App",
-       "domain": "call.zymoweb.com"
-     }
-     ```
-   - Open `https://call.zymoweb.com` — the Flutter Web app should load over HTTPS.
-   - Test a direct room link: `https://call.zymoweb.com/?room=123456` — the 6-digit Room ID should auto-fill.
-
-> **Why both `websocket` and `polling`?**
-> cPanel's Phusion Passenger reverse proxy can occasionally restrict or timeout raw WebSocket upgrades. Both `server/index.js` and `SignalingService` enable `['websocket', 'polling']` so signaling falls back seamlessly without dropping calls.
-
----
-
-## Phase 3: Build Android APK & iOS App
-
-### Android APK
-```bash
-cd app
-flutter pub get
-flutter build apk --release
-```
-The release APK will be generated at:
-`app/build/app/outputs/flutter-apk/app-release.apk`
-
-- Minimum Android SDK is set to **24** (required by `flutter_webrtc`).
-- `AndroidManifest.xml` is pre-configured with `CAMERA`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `INTERNET`, `ACCESS_NETWORK_STATE`, `BLUETOOTH_CONNECT`, and `WAKE_LOCK`.
-
-### iOS (macOS + Xcode required)
-```bash
-cd app
-flutter pub get
-cd ios && pod install && cd ..
-flutter build ios --release
-```
-Then open `app/ios/Runner.xcworkspace` in **Xcode** to configure signing (Team & Bundle Identifier) and archive/deploy to TestFlight or a physical device.
-
-- `Info.plist` is pre-configured with `NSCameraUsageDescription`, `NSMicrophoneUsageDescription`, `NSLocalNetworkUsageDescription`, and `UIBackgroundModes` (`audio`, `voip`).
-
----
-
-## Push Notifications Setup (FCM for Android & APNs PushKit for iOS)
-
-The server runs safely **without** push keys (logging a warning and delivering calls via Socket.io when devices are online). To enable background/terminated wake-up ringing:
-
-### 1. Backend Credentials (cPanel `/call.zymoweb.com`)
-- **Android (FCM):**
-  - Download your Firebase Admin SDK service account JSON from Firebase Console → Project Settings → Service Accounts.
-  - Upload it to `/call.zymoweb.com/firebase-service-account.json` (or set the `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_SERVICE_ACCOUNT_PATH` environment variable in cPanel Node.js App).
-- **iOS (Apple PushKit / APNs VoIP):**
-  - Generate an APNs Auth Key (`.p8`) in Apple Developer Portal → Certificates, Identifiers & Profiles → Keys.
-  - Upload it to `/call.zymoweb.com/apns-key.p8` and set these environment variables in cPanel Node.js App:
-    - `APNS_KEY_ID` (10-char Key ID)
-    - `APNS_TEAM_ID` (Apple Developer Team ID)
-    - `APNS_BUNDLE_ID` (e.g. `com.example.zymo_call` — server automatically appends `.voip`)
-    - `APNS_PRODUCTION` (`true` for App Store / TestFlight, `false` for Xcode sandbox)
-
-### 2. Flutter Mobile Config Files
-- **Android:** Place `google-services.json` in `app/android/app/google-services.json` and apply the Google Services Gradle plugin.
-- **iOS:** Place `GoogleService-Info.plist` in `app/ios/Runner/GoogleService-Info.plist` and enable **Push Notifications** + **Background Modes (Voice over IP, Remote notifications)** in Xcode Signing & Capabilities.
-- **Web:** No Firebase/CallKit config required — all native push and CallKit plugins are cleanly skipped via `kIsWeb`.
-
----
-
-## Local Development & Testing
+### Run locally
 
 ```bash
-# Run signaling server locally on http://localhost:3000
+# server
 cd server
 npm install
-npm start
+npm start                # http://localhost:3000
+
+# app (in another terminal)
+cd app
+flutter pub get
+flutter run -d chrome    # or an Android/iOS device
 ```
 
-> **Note on HTTPS for WebRTC:** Browsers only expose `navigator.mediaDevices.getUserMedia` on `https://` origins (or `http://localhost`). Always test Web calls on `localhost` or `https://call.zymoweb.com`.
+### Tests
+
+```bash
+cd app && flutter test       # includes E2EE crypto tests
+# server security tests: see the header of server/tests/security_test.js
+# (they run against a local scratch server, never production)
+```
+
+## Self-hosting
+
+Build the web app into `server/public/`, then run the server behind HTTPS (any Node host works; the reference deployment uses cPanel with Phusion Passenger behind Cloudflare). Full step-by-step instructions are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+```bash
+cd app
+flutter build web --release
+cp -R build/web/* ../server/public/
+```
+
+### Configuration (environment variables)
+
+| Variable | Purpose |
+|---|---|
+| `PORT` | HTTP port (default `3000`) |
+| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | TURN relay(s), comma-separated URLs. Strongly recommended for restrictive networks. |
+| `ICE_SERVERS_JSON` | Alternative: full ICE server list as JSON |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_KEYS_PATH` | Web Push (optional) |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_SERVICE_ACCOUNT_PATH` | FCM for Android (optional) |
+| `APNS_KEY_PATH`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`, `APNS_PRODUCTION` | APNs VoIP for iOS (optional) |
+| `DEPLOY_SECRET`, `REPO_PATH` | Optional git-pull deploy hook (`POST /api/deploy` with `x-deploy-secret` header) |
+
+Never commit credentials (`.p8` keys, service-account JSON, VAPID private keys, deploy secrets). Keep them in environment variables or files outside the repository.
+
+## Security
+
+Messages and files are end-to-end encrypted with X25519, HKDF-SHA256 and AES-256-GCM. The protocol, threat model and known limitations are documented in [SECURITY.md](SECURITY.md). **Please report vulnerabilities privately** as described there — not in public issues.
+
+## Contributing
+
+Issues and pull requests are welcome. For anything touching cryptography, signaling authentication or file handling, please open an issue first to discuss the approach. Run both test suites before submitting.
+
+## License
+
+Copyright © 2026 Mostafa Khadem Hosseini.
+
+Zymo Call is free software: you can redistribute it and/or modify it under the terms of the **GNU Affero General Public License v3.0 or later**. See [LICENSE](LICENSE).
+
+If you run a modified version of the server for others, the AGPL requires you to offer them the source code of your modifications.

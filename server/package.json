@@ -2,6 +2,7 @@
   "name": "zymo-call-server",
   "version": "2.0.0",
   "description": "WebRTC Signaling, Personal ID Registry, Push Wake-Up (FCM/APNs VoIP) & Flutter Web Static Server for call.zymoweb.com",
+  "license": "AGPL-3.0-or-later",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
