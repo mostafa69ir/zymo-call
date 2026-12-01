@@ -26,6 +26,20 @@ const once = (s, ev, ms = 800) =>
     });
   });
 
+const crypto = require('crypto');
+const key32 = () => crypto.randomBytes(32).toString('base64');
+const KEY_A = key32();
+const KEY_B = key32();
+const KEY_X = key32();
+const env = (spk = KEY_X) => ({
+  v: 1,
+  spk,
+  epk: key32(),
+  n: crypto.randomBytes(12).toString('base64'),
+  ct: crypto.randomBytes(40).toString('base64'),
+  tag: crypto.randomBytes(16).toString('base64'),
+});
+
 const DEV_A = '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DEV_B = '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const DEV_X = '99999999-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, 'e');
@@ -35,9 +49,9 @@ const DEV_X = '99999999-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, 'e');
   const bob = await conn();
   const attacker = await conn();
 
-  let r = await ack(alice, 'register-user', { personalId: '111111', deviceId: DEV_A, platform: 'web' });
+  let r = await ack(alice, 'register-user', { personalId: '111111', deviceId: DEV_A, platform: 'web', identityKey: KEY_A });
   check('Alice registers', r.ok === true);
-  r = await ack(bob, 'register-user', { personalId: '222222', deviceId: DEV_B, platform: 'web' });
+  r = await ack(bob, 'register-user', { personalId: '222222', deviceId: DEV_B, platform: 'web', identityKey: KEY_B });
   check('Bob registers', r.ok === true);
 
   // 1. ID takeover
@@ -50,22 +64,45 @@ const DEV_X = '99999999-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, 'e');
 
   // 2. Spoofing
   const unreg = await conn();
-  r = await ack(unreg, 'send-message', { fromId: '111111', toId: '222222', text: 'hi' });
+  r = await ack(unreg, 'send-message', { fromId: '111111', toId: '222222', enc: env() });
   check('Unregistered socket cannot send', r.ok === false, r.error);
 
-  r = await ack(attacker, 'register-user', { personalId: '333333', deviceId: DEV_X, platform: 'web' });
+  r = await ack(attacker, 'register-user', { personalId: '333333', deviceId: DEV_X, platform: 'web', identityKey: KEY_X });
   check('Attacker registers own ID', r.ok === true);
   const bobGets = once(bob, 'new-message');
-  r = await ack(attacker, 'send-message', { fromId: '111111', toId: '222222', text: 'I am Alice' });
+  r = await ack(attacker, 'send-message', { fromId: '111111', toId: '222222', enc: env() });
   const m = await bobGets;
   check('Spoofed fromId replaced with real sender', m && m.fromId === '333333', m && m.fromId);
 
-  const bobGets2 = once(bob, 'new-message');
-  r = await ack(attacker, 'send-message', { toId: '222222', text: 'x', attachmentUrl: 'https://evil.example/x.png' });
-  const m2 = await bobGets2;
-  check('Foreign attachment URL dropped', m2 && m2.attachmentUrl === null);
+  // --- End-to-end encryption
+  r = await ack(attacker, 'send-message', { toId: '222222', text: 'plain hello' });
+  check('Plaintext message rejected', r.ok === false && r.error === 'ENCRYPTION_REQUIRED', r.error);
+  r = await ack(attacker, 'send-message', { toId: '222222', enc: { v: 1, spk: 'x', epk: 'y', n: 'z', ct: 'w', tag: 'q' } });
+  check('Malformed envelope rejected', r.ok === false && r.error === 'ENCRYPTION_REQUIRED', r.error);
+  r = await ack(attacker, 'send-message', { toId: '222222', enc: { ...env(), ct: 'A'.repeat(30000) } });
+  check('Oversized envelope rejected', r.ok === false, r.error);
 
-  r = await ack(attacker, 'send-message', { toId: '555555', text: 'junk' });
+  const sent = env(KEY_X);
+  const bobGets2 = once(bob, 'new-message');
+  r = await ack(attacker, 'send-message', { toId: '222222', enc: sent, text: 'leak?', attachmentUrl: 'https://call.zymoweb.com/uploads/x.png' });
+  const m2 = await bobGets2;
+  check('Envelope delivered unchanged', m2 && JSON.stringify(m2.enc) === JSON.stringify(sent));
+  check('No plaintext fields relayed', m2 && m2.text === undefined && m2.attachmentUrl === undefined);
+
+  r = await ack(bob, 'get-identity-key', { personalId: '111111' });
+  check('Identity key lookup', r.ok === true && r.identityKey === KEY_A);
+  r = await ack(unreg, 'get-identity-key', { personalId: '111111' });
+  check('Key lookup needs registration', r.ok === false && r.error === 'NOT_REGISTERED');
+
+  const legacy = await conn();
+  await ack(legacy, 'register-user', { personalId: '444444', deviceId: '44444444-dddd-4ddd-8ddd-dddddddddddd', platform: 'web' });
+  r = await ack(bob, 'send-message', { toId: '444444', enc: env(KEY_B) });
+  check('Recipient without key gets RECIPIENT_NOT_UPGRADED', r.ok === false && r.error === 'RECIPIENT_NOT_UPGRADED', r.error);
+  await ack(alice, 'register-user', { personalId: '111111', deviceId: DEV_A, platform: 'web' });
+  r = await ack(bob, 'get-identity-key', { personalId: '111111' });
+  check('Re-register without key keeps existing key', r.identityKey === KEY_A);
+
+  r = await ack(attacker, 'send-message', { toId: '555555', enc: env() });
   check('No queue for unregistered recipient', r.ok === false && r.error === 'USER_NOT_FOUND');
 
   // 3. Call rooms
@@ -122,6 +159,8 @@ const DEV_X = '99999999-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, 'e');
   check('HTML upload refused', res.status === 415);
   res = await up(auth, 'evil.svg');
   check('SVG upload refused', res.status === 415);
+  res = await up(auth, 'secret.enc');
+  check('Encrypted .enc upload accepted', res.status === 200);
   res = await up(auth, 'photo.png');
   const body = await res.json();
   check('PNG upload works', res.status === 200 && body.ok);

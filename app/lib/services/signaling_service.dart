@@ -32,6 +32,7 @@ class SignalingService {
   // Cached registration payload for automatic re-registration on reconnect
   String? _registeredPersonalId;
   String? _deviceId;
+  String? _identityKey; // our public E2EE key, registered with the server
   String? _fcmToken;
   String? _apnsVoipToken;
   Map<String, dynamic>? _webPushSubscription;
@@ -298,31 +299,65 @@ class SignalingService {
       'apnsVoipToken': _apnsVoipToken,
       'webPushSubscription': _webPushSubscription,
       'platform': _platform,
+      if (_identityKey != null) 'identityKey': _identityKey,
     });
   }
 
-  void sendMessage({
-    required String id,
-    required String fromId,
-    required String toId,
-    required String text,
-    required int timestampMs,
-    String? attachmentUrl,
-    String? attachmentName,
-    String? attachmentMime,
-    int? attachmentSize,
-  }) {
+  /// Sets our public end-to-end encryption key (sent with every registration).
+  void setIdentityKey(String publicKeyB64) {
+    final changed = _identityKey != publicKeyB64;
+    _identityKey = publicKeyB64;
+    if (changed && _registeredPersonalId != null && _socket?.connected == true) {
+      _emitRegisterUser();
+    }
+  }
+
+  /// Emits [event] and waits for the server's acknowledgement (null on timeout).
+  Future<Map<String, dynamic>?> _request(
+    String event,
+    Map<String, dynamic> data, {
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
     connect();
-    _socket?.emit('send-message', {
+    final socket = _socket;
+    if (socket == null) return null;
+    final completer = Completer<Map<String, dynamic>?>();
+    socket.emitWithAck(event, data, ack: (dynamic response) {
+      if (completer.isCompleted) return;
+      dynamic value = response;
+      if (value is List && value.isNotEmpty) value = value.first;
+      completer.complete(value is Map ? Map<String, dynamic>.from(value) : null);
+    });
+    return completer.future.timeout(timeout, onTimeout: () => null);
+  }
+
+  /// Looks up another user's public identity key.
+  /// Returns (found: false) if the ID doesn't exist, key: null if they haven't
+  /// updated to an app version with encryption, or null on network failure.
+  Future<({bool found, String? key})?> fetchIdentityKey(String personalId) async {
+    final res = await _request('get-identity-key', {'personalId': personalId});
+    if (res == null) return null;
+    if (res['ok'] == true) {
+      final key = res['identityKey'];
+      return (found: true, key: key is String && key.isNotEmpty ? key : null);
+    }
+    if (res['error'] == 'USER_NOT_FOUND') return (found: false, key: null);
+    return null;
+  }
+
+  /// Sends an end-to-end encrypted message. Returns the server's reply
+  /// ({ok: true} or {ok: false, error: ...}), or null on timeout.
+  Future<Map<String, dynamic>?> sendEncryptedMessage({
+    required String id,
+    required String toId,
+    required int timestampMs,
+    required Map<String, dynamic> envelope,
+  }) {
+    return _request('send-message', {
       'id': id,
-      'fromId': fromId,
       'toId': toId,
-      'text': text,
       'timestampMs': timestampMs,
-      if (attachmentUrl != null) 'attachmentUrl': attachmentUrl,
-      if (attachmentName != null) 'attachmentName': attachmentName,
-      if (attachmentMime != null) 'attachmentMime': attachmentMime,
-      if (attachmentSize != null) 'attachmentSize': attachmentSize,
+      'enc': envelope,
     });
   }
 

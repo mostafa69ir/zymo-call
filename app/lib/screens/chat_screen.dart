@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +10,10 @@ import 'package:uuid/uuid.dart';
 import '../config/webrtc_config.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
+import '../services/e2ee_crypto.dart';
+import '../services/e2ee_service.dart';
+import '../services/file_saver_service.dart';
+import '../services/secure_messaging.dart';
 import '../services/signaling_service.dart';
 import '../theme/app_theme.dart';
 
@@ -112,14 +117,14 @@ class _ChatScreenState extends State<ChatScreen> {
       timestampMs: DateTime.now().millisecondsSinceEpoch,
     );
 
+    // Encrypted on this device; only the recipient can read it.
+    final error = await SecureMessaging.send(msg);
+    if (error != null) {
+      if (_inputController.text.isEmpty) _inputController.text = text;
+      _showSnack(error);
+      return;
+    }
     await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
-    _signaling.sendMessage(
-      id: msg.id,
-      fromId: msg.fromId,
-      toId: msg.toId,
-      text: msg.text,
-      timestampMs: msg.timestampMs,
-    );
   }
 
   String _guessMimeType(String fileName) {
@@ -160,15 +165,17 @@ class _ChatScreenState extends State<ChatScreen> {
       setState(() => _isUploading = true);
 
       final mimeType = _guessMimeType(file.name);
+      // Encrypt on this device: the server only ever stores an unreadable .enc blob.
+      final encrypted = await E2eeCrypto.encryptFile(bytes);
       final uploadUri = Uri.parse('${WebRtcConfig.signalingServerUrl}/api/chat/upload');
       final authHeaders = await SignalingService.instance.authHeaders();
       final response = await http.post(
         uploadUri,
         headers: {'Content-Type': 'application/json', ...authHeaders},
         body: jsonEncode({
-          'fileName': file.name,
-          'mimeType': mimeType,
-          'base64Data': base64Encode(bytes),
+          'fileName': '${_uuid.v4()}.enc',
+          'mimeType': 'application/octet-stream',
+          'base64Data': base64Encode(encrypted.data),
         }),
       );
 
@@ -203,23 +210,24 @@ class _ChatScreenState extends State<ChatScreen> {
         text: caption,
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         attachmentUrl: json['url'].toString(),
-        attachmentName: json['fileName']?.toString() ?? file.name,
-        attachmentMime: json['mimeType']?.toString() ?? mimeType,
-        attachmentSize: (json['fileSize'] as num?)?.toInt() ?? bytes.length,
+        attachmentName: file.name,
+        attachmentMime: mimeType,
+        attachmentSize: bytes.length,
+        attachmentKey: encrypted.keyB64,
+        attachmentNonce: encrypted.nonceB64,
       );
 
+      final error = await SecureMessaging.send(msg);
+      if (error != null) {
+        if (caption.isNotEmpty && _inputController.text.isEmpty) {
+          _inputController.text = caption;
+        }
+        _showSnack(error);
+        return;
+      }
+      // Keep the picture we just sent in memory so it shows instantly.
+      _attachmentCache[msg.id] = Future.value(bytes);
       await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
-      _signaling.sendMessage(
-        id: msg.id,
-        fromId: msg.fromId,
-        toId: msg.toId,
-        text: msg.text,
-        timestampMs: msg.timestampMs,
-        attachmentUrl: msg.attachmentUrl,
-        attachmentName: msg.attachmentName,
-        attachmentMime: msg.attachmentMime,
-        attachmentSize: msg.attachmentSize,
-      );
     } catch (e) {
       _showSnack('Could not send file: $e');
     } finally {
@@ -227,6 +235,120 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() => _isUploading = false);
       }
     }
+  }
+
+  /// Decrypted attachments, kept in memory while the chat is open.
+  static final Map<String, Future<Uint8List>> _attachmentCache = {};
+
+  Future<Uint8List> _loadAttachment(ChatMessage msg) {
+    if (_attachmentCache.length > 60) _attachmentCache.clear();
+    return _attachmentCache.putIfAbsent(msg.id, () => SecureMessaging.downloadAttachment(msg))
+      ..catchError((Object _) {
+        _attachmentCache.remove(msg.id);
+        return Uint8List(0);
+      });
+  }
+
+  Future<void> _saveEncryptedFile(ChatMessage msg) async {
+    try {
+      _showSnack('Decrypting ${msg.attachmentName ?? 'file'}…');
+      final bytes = await _loadAttachment(msg);
+      if (bytes.isEmpty) throw Exception('empty');
+      final saved = await FileSaverService.save(
+        bytes,
+        msg.attachmentName ?? 'file',
+        msg.attachmentMime ?? 'application/octet-stream',
+      );
+      if (saved) _showSnack('Saved ${msg.attachmentName ?? 'file'}');
+    } catch (_) {
+      _showSnack('Could not download this file. Please try again.');
+    }
+  }
+
+  void _openFullScreenMemoryImage(Uint8List bytes, String title) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            foregroundColor: Colors.white,
+            title: Text(title, overflow: TextOverflow.ellipsis),
+          ),
+          body: Center(
+            child: InteractiveViewer(
+              minScale: 0.7,
+              maxScale: 4.5,
+              child: Image.memory(bytes, fit: BoxFit.contain),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showSecurityCodeDialog() async {
+    final myKey = await E2eeService.instance.ensureIdentity();
+    var peerKey = await E2eeService.instance.pinnedKeyFor(widget.peerPersonalId);
+    if (peerKey == null) {
+      final lookup = await _signaling.fetchIdentityKey(widget.peerPersonalId);
+      peerKey = lookup?.key;
+      if (peerKey != null) {
+        await E2eeService.instance.checkAndPin(widget.peerPersonalId, peerKey);
+      }
+    }
+    if (!mounted) return;
+    if (peerKey == null) {
+      _showSnack('ID ${widget.peerPersonalId} needs to update Zymo Call first.');
+      return;
+    }
+    final groups = await E2eeCrypto.safetyNumber(
+      idA: widget.myPersonalId,
+      keyA: myKey,
+      idB: widget.peerPersonalId,
+      keyB: peerKey,
+    );
+    if (!mounted) return;
+    final rows = [
+      for (var i = 0; i < groups.length; i += 4) groups.sublist(i, i + 4).join('   '),
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Security code'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Messages with ${_contacts.displayNameFor(widget.peerPersonalId)} are end-to-end encrypted. '
+              'To be sure nobody is in the middle, compare these numbers with theirs in person '
+              'or on a video call. They should be identical.',
+            ),
+            const SizedBox(height: 16),
+            Center(
+              child: SelectableText(
+                rows.join('\n'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 17,
+                  height: 1.6,
+                  letterSpacing: 1.2,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _openFullScreenImage(String url, String title) {
@@ -339,6 +461,53 @@ class _ChatScreenState extends State<ChatScreen> {
     final url = msg.attachmentUrl!;
     final name = msg.attachmentName ?? 'Attachment';
 
+    if (msg.isEncryptedAttachment && msg.isImageAttachment) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: FutureBuilder<Uint8List>(
+          future: _loadAttachment(msg),
+          builder: (context, snapshot) {
+            final bytes = snapshot.data;
+            Widget child;
+            if (snapshot.connectionState != ConnectionState.done) {
+              child = Container(
+                width: 220,
+                height: 160,
+                color: Colors.black12,
+                alignment: Alignment.center,
+                child: const CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppTheme.whatsappGreen,
+                ),
+              );
+            } else if (bytes == null || bytes.isEmpty) {
+              child = Container(
+                width: 220,
+                height: 120,
+                color: Colors.black12,
+                alignment: Alignment.center,
+                child: const Icon(Icons.broken_image_outlined, size: 36),
+              );
+            } else {
+              child = Image.memory(bytes, fit: BoxFit.cover);
+            }
+            return GestureDetector(
+              onTap: bytes == null || bytes.isEmpty
+                  ? null
+                  : () => _openFullScreenMemoryImage(bytes, name),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 250, maxHeight: 280),
+                  child: child,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
     if (msg.isImageAttachment) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 6),
@@ -387,6 +556,10 @@ class _ChatScreenState extends State<ChatScreen> {
       padding: const EdgeInsets.only(bottom: 6),
       child: InkWell(
         onTap: () async {
+          if (msg.isEncryptedAttachment) {
+            await _saveEncryptedFile(msg);
+            return;
+          }
           await Clipboard.setData(ClipboardData(text: url));
           _showSnack('Download link copied to clipboard');
         },
@@ -429,7 +602,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                     if (sizeStr.isNotEmpty)
                       Text(
-                        '$sizeStr • Tap to copy link',
+                        msg.isEncryptedAttachment ? '$sizeStr • Tap to save' : '$sizeStr • Tap to copy link',
                         style: TextStyle(color: metaColor, fontSize: 11.5),
                       ),
                   ],
@@ -485,7 +658,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   Text(
-                    hasSavedContact ? 'ID ${widget.peerPersonalId}' : 'Direct P2P Chat',
+                    hasSavedContact
+                        ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
+                        : '🔒 End-to-end encrypted',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -496,6 +671,11 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Verify security code',
+            icon: const Icon(Icons.verified_user_outlined, size: 21),
+            onPressed: _showSecurityCodeDialog,
+          ),
           IconButton(
             tooltip: hasSavedContact ? 'Edit contact name' : 'Save to Contacts',
             icon: Icon(
