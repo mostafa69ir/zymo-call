@@ -181,7 +181,43 @@ const DEV_X = '99999999-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, 'e');
   const txt = await res.text();
   check('GET /api/deploy no longer deploys', !txt.includes('deployedAt') && !txt.includes('Forbidden'));
 
-  // 6. Rate limiting
+  // 6. Account recovery
+  const recToken = crypto.randomBytes(32);
+  const recHash = crypto.createHash('sha256').update(recToken).digest('base64');
+  const blob = {
+    v: 1,
+    n: crypto.randomBytes(12).toString('base64'),
+    ct: crypto.randomBytes(120).toString('base64'),
+    tag: crypto.randomBytes(16).toString('base64'),
+  };
+  r = await ack(unreg, 'set-recovery', { authHash: recHash, blob });
+  check('Unregistered socket cannot set recovery', r.ok === false, r.error);
+  r = await ack(alice, 'set-recovery', { authHash: 'short', blob });
+  check('Invalid recovery hash rejected', r.ok === false, r.error);
+  r = await ack(alice, 'set-recovery', { authHash: recHash, blob: { ...blob, ct: 'A'.repeat(5000) } });
+  check('Oversized recovery blob rejected', r.ok === false, r.error);
+  r = await ack(alice, 'set-recovery', { authHash: recHash, blob });
+  check('Owner saves recovery backup', r.ok === true, r.error);
+  const stranger = await conn();
+  r = await ack(stranger, 'recover-account', { personalId: '111111', authToken: key32() });
+  check('Wrong recovery code refused', r.ok === false && !r.blob, r.error);
+  r = await ack(stranger, 'recover-account', { personalId: '111111', authToken: recHash });
+  check('Sending the stored hash itself does not work', r.ok === false, r.error);
+  r = await ack(stranger, 'recover-account', { personalId: '111111', authToken: recToken.toString('base64') });
+  check('Right recovery code returns the encrypted backup', r.ok === true && r.blob && r.blob.ct === blob.ct);
+  r = await ack(stranger, 'recover-account', { personalId: '222222', authToken: recToken.toString('base64') });
+  check('Recovery code only works for its own ID', r.ok === false, r.error);
+  r = await ack(alice, 'register-user', { personalId: '111111', deviceId: DEV_A, platform: 'web', identityKey: KEY_A });
+  r = await ack(stranger, 'recover-account', { personalId: '111111', authToken: recToken.toString('base64') });
+  check('Re-registering keeps the recovery backup', r.ok === true);
+  let recLimited = false;
+  for (let i = 0; i < 12; i++) {
+    const rr = await ack(stranger, 'recover-account', { personalId: '111111', authToken: key32() });
+    if (rr.error === 'RATE_LIMITED') recLimited = true;
+  }
+  check('Recovery attempts are rate limited', recLimited);
+
+  // 7. Rate limiting
   const spammer = await conn();
   let limited = false;
   for (let i = 0; i < 40; i++) {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/recovery_service.dart';
 import '../services/signaling_service.dart';
 import '../services/user_identity_service.dart';
 import '../theme/app_theme.dart';
@@ -76,6 +77,101 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
     await UserIdentityService.savePersonalId(value);
     if (!mounted) return;
     widget.onPersonalIdSaved(value);
+  }
+
+  Future<void> _showRestoreDialog() async {
+    final idController = TextEditingController();
+    final codeController = TextEditingController();
+    String? error;
+    var busy = false;
+
+    final restoredId = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Future<void> submit() async {
+            final id = idController.text.trim();
+            if (!UserIdentityService.isValidPersonalId(id)) {
+              setDialogState(() => error = 'Enter your 4 to 6 digit Personal ID.');
+              return;
+            }
+            setDialogState(() {
+              busy = true;
+              error = null;
+            });
+            try {
+              await RecoveryService.instance.recover(id, codeController.text);
+              if (dialogContext.mounted) Navigator.of(dialogContext).pop(id);
+            } on RecoveryError catch (e) {
+              setDialogState(() {
+                busy = false;
+                error = e.message;
+              });
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('Restore your account'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Enter your Personal ID and the recovery code you saved when you set up account recovery.',
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: idController,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'Personal ID',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: codeController,
+                    textCapitalization: TextCapitalization.characters,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: const TextStyle(fontFamily: 'monospace', letterSpacing: 1),
+                    decoration: const InputDecoration(
+                      labelText: 'Recovery code',
+                      hintText: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX',
+                    ),
+                    onSubmitted: (_) => busy ? null : submit(),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      error!,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: busy ? null : submit,
+                child: Text(busy ? 'Restoring...' : 'Restore'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    // Controllers are left to the garbage collector: the dialog may still be
+    // animating out and using them at this point.
+    if (restoredId != null && mounted) widget.onPersonalIdSaved(restoredId);
   }
 
   @override
@@ -160,6 +256,12 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextButton.icon(
+                        onPressed: _saving ? null : _showRestoreDialog,
+                        icon: const Icon(Icons.restore_rounded, size: 20),
+                        label: const Text('I already have an ID: restore with recovery code'),
                       ),
                     ],
                   ),

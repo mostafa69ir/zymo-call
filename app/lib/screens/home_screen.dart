@@ -13,6 +13,7 @@ import '../services/contacts_service.dart';
 import '../services/e2ee_service.dart';
 import '../services/native_update_service.dart';
 import '../services/push_callkit_service.dart';
+import '../services/recovery_service.dart';
 import '../services/secure_messaging.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
@@ -20,6 +21,7 @@ import '../services/update_checker.dart';
 import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/recovery_code_dialog.dart';
 import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
 import 'call_screen.dart';
@@ -69,6 +71,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String? _deviceId;
   bool _isRegistered = false;
+
+  // Account recovery
+  final RecoveryService _recovery = RecoveryService.instance;
+  String? _recoveryCode;
+  bool _creatingBackup = false;
+  bool _checkedBackupReminder = false;
   bool _webPushActive = false;
   bool _enablingWebPush = false;
   bool _handledAutoJoin = false;
@@ -93,6 +101,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _chatStorage.changes.addListener(_refresh);
     _contacts.changes.addListener(_refresh);
     _callHistory.changes.addListener(_refresh);
+    _recovery.changes.addListener(_loadRecoveryCode);
+    _loadRecoveryCode();
     _setupSignalingAndPush();
     _updateChecker = UpdateChecker(
       onUpdateAvailable: _showUpdateAvailable,
@@ -113,6 +123,79 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _loadRecoveryCode() async {
+    final code = await _recovery.savedCode();
+    if (mounted) setState(() => _recoveryCode = code);
+  }
+
+  /// Once per app start, and at most weekly, nudge users without a backup.
+  Future<void> _maybeRemindBackup() async {
+    if (_checkedBackupReminder) return;
+    _checkedBackupReminder = true;
+    if (!await _recovery.shouldRemind() || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text(
+            'Protect your ID: create a recovery code so you can get your account back on a new phone.'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 10),
+        action: SnackBarAction(label: 'Set up', onPressed: _createBackup),
+      ),
+    );
+  }
+
+  Future<void> _createBackup() async {
+    if (_creatingBackup) return;
+    setState(() => _creatingBackup = true);
+    try {
+      final code = await _recovery.createBackup(widget.personalId);
+      if (!mounted) return;
+      await showRecoveryCodeDialog(
+        context,
+        personalId: widget.personalId,
+        code: code,
+        requireConfirm: true,
+      );
+    } on RecoveryError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), behavior: SnackBarBehavior.floating),
+      );
+    } finally {
+      if (mounted) setState(() => _creatingBackup = false);
+    }
+  }
+
+  Future<void> _openRecoverySettings() async {
+    final code = _recoveryCode;
+    if (code == null) return _createBackup();
+    await showRecoveryCodeDialog(
+      context,
+      personalId: widget.personalId,
+      code: code,
+      onCreateNew: () async {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Create a new recovery code?'),
+            content: const Text('Your current recovery code will stop working.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Create new code'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed == true) await _createBackup();
+      },
+    );
+  }
+
   void _setupSignalingAndPush() {
     _signaling.onConnected = () {
       if (mounted) setState(() {});
@@ -125,6 +208,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _signaling.onUserRegistered = (_) {
       if (!mounted) return;
       setState(() => _isRegistered = true);
+      _maybeRemindBackup();
       if (widget.autoJoinFromNotification &&
           widget.initialRoomId != null &&
           !_handledAutoJoin) {
@@ -332,6 +416,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _chatStorage.changes.removeListener(_refresh);
     _contacts.changes.removeListener(_refresh);
     _callHistory.changes.removeListener(_refresh);
+    _recovery.changes.removeListener(_loadRecoveryCode);
     _incomingRingTimeout?.cancel();
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
@@ -1562,6 +1647,24 @@ class _HomeScreenState extends State<HomeScreen> {
           onTap: _copyPersonalId,
         ),
         const Divider(),
+        ListTile(
+          leading: Icon(
+            _recoveryCode == null ? Icons.key_off_outlined : Icons.key_rounded,
+            color: _recoveryCode == null ? Colors.orange : secondaryColor,
+          ),
+          title: const Text('Account recovery'),
+          subtitle: Text(
+            _creatingBackup
+                ? 'Creating recovery code...'
+                : _recoveryCode == null
+                    ? 'Not set up. Tap to create a recovery code'
+                    : 'Recovery code saved. Tap to view',
+            style: TextStyle(
+              color: _recoveryCode == null ? Colors.orange.shade700 : secondaryColor,
+            ),
+          ),
+          onTap: _creatingBackup ? null : _openRecoverySettings,
+        ),
         ListTile(
           leading: Icon(
             isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,

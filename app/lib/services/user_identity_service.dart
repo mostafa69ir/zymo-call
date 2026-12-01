@@ -33,6 +33,16 @@ class UserIdentityService {
     return created;
   }
 
+  /// Restores the device ID from an account recovery backup.
+  static Future<void> setDeviceId(String deviceId) async {
+    final clean = deviceId.trim();
+    if (!RegExp(r'^[A-Za-z0-9-]{16,128}$').hasMatch(clean)) {
+      throw ArgumentError('Invalid device ID.');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_deviceIdKey, clean);
+  }
+
   static Future<String?> getPersonalId() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_personalIdKey)?.trim();

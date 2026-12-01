@@ -215,6 +215,19 @@ function sanitizeEnvelope(enc) {
   return { v: 1, spk, epk, n, ct, tag };
 }
 
+/**
+ * Account recovery backup: the device ID and identity key seed, encrypted on the client with a
+ * key derived from the user's recovery code. The server only checks its shape.
+ */
+function sanitizeRecoveryBlob(blob) {
+  if (!blob || typeof blob !== 'object' || blob.v !== 1) return null;
+  const { n, ct, tag } = blob;
+  if (typeof n !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(n)) return null;
+  if (typeof tag !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(tag)) return null;
+  if (typeof ct !== 'string' || !ct.length || ct.length > 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(ct)) return null;
+  return { v: 1, n, ct, tag };
+}
+
 /** True only when `deviceId` is the registered owner of `personalId`. */
 function isAuthenticated(personalId, deviceId) {
   if (!PERSONAL_ID_REGEX.test(personalId) || !isValidDeviceId(deviceId)) return false;
@@ -267,6 +280,9 @@ function loadUsersFromDisk() {
           users.set(personalId, {
             personalId,
             ownerDeviceId: profile.ownerDeviceId || null,
+            identityKey: isValidIdentityKey(profile.identityKey) ? profile.identityKey : null,
+            recoveryHash: isValidIdentityKey(profile.recoveryHash) ? profile.recoveryHash : null,
+            recoveryBlob: sanitizeRecoveryBlob(profile.recoveryBlob),
             socketId: null, // Active sockets are always empty on server restart
             fcmToken: profile.fcmToken || null,
             apnsVoipToken: profile.apnsVoipToken || null,
@@ -294,6 +310,9 @@ function schedulePersistUsers() {
         obj[id] = {
           personalId: profile.personalId,
           ownerDeviceId: profile.ownerDeviceId || null,
+          identityKey: profile.identityKey || null,
+          recoveryHash: profile.recoveryHash || null,
+          recoveryBlob: profile.recoveryBlob || null,
           fcmToken: profile.fcmToken,
           apnsVoipToken: profile.apnsVoipToken,
           webPushSubscription: profile.webPushSubscription,
@@ -666,6 +685,9 @@ io.on('connection', (socket) => {
     const profile = {
       personalId,
       ownerDeviceId: deviceId,
+      identityKey: (existing && existing.identityKey) || null,
+      recoveryHash: (existing && existing.recoveryHash) || null,
+      recoveryBlob: (existing && existing.recoveryBlob) || null,
       socketId: socket.id,
       fcmToken: (existing && existing.fcmToken) || null,
       apnsVoipToken: (existing && existing.apnsVoipToken) || null,
@@ -728,6 +750,8 @@ io.on('connection', (socket) => {
       personalId,
       ownerDeviceId: deviceId,
       identityKey: isValidIdentityKey(identityKey) ? identityKey : base.identityKey || null,
+      recoveryHash: base.recoveryHash || null,
+      recoveryBlob: base.recoveryBlob || null,
       socketId: socket.id,
       fcmToken: payload.fcmToken !== undefined ? payload.fcmToken : base.fcmToken || null,
       apnsVoipToken:
@@ -764,6 +788,53 @@ io.on('connection', (socket) => {
       }
       console.log(`[Chat] Delivered ${queued.length} queued message(s) to ID ${personalId}`);
     }
+  });
+
+  // Stores (or replaces) this account's recovery backup. Only the owner device can do this.
+  // The server keeps a hash of the recovery token and an encrypted blob it cannot open.
+  socket.on('set-recovery', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const personalId = String(socket.data.personalId || '').trim();
+    const profile = personalId && users.get(personalId);
+    if (!profile) return ack({ ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`setrec:user:${personalId}`, 10, 60 * 60 * 1000)) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    const authHash = payload && payload.authHash;
+    const blob = sanitizeRecoveryBlob(payload && payload.blob);
+    if (!isValidIdentityKey(authHash) || !blob) return ack({ ok: false, error: 'INVALID_BACKUP' });
+    profile.recoveryHash = authHash;
+    profile.recoveryBlob = blob;
+    profile.updatedAt = Date.now();
+    schedulePersistUsers();
+    console.log(`[Recovery] Backup saved for ID ${personalId}`);
+    ack({ ok: true });
+  });
+
+  // Returns the encrypted backup to whoever proves knowledge of the recovery code.
+  // Recovery codes carry about 119 bits of randomness; rate limits are a second line of defence.
+  socket.on('recover-account', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const personalId = String((payload && payload.personalId) || '').trim();
+    if (!PERSONAL_ID_REGEX.test(personalId)) return ack({ ok: false, error: 'RECOVERY_FAILED' });
+    if (
+      !rateLimit(`recover:ip:${ip}`, 10, 60 * 60 * 1000) ||
+      !rateLimit(`recover:user:${personalId}`, 10, 60 * 60 * 1000)
+    ) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    const token = payload && payload.authToken;
+    const profile = users.get(personalId);
+    if (!isValidIdentityKey(token) || !profile || !profile.recoveryHash || !profile.recoveryBlob) {
+      return ack({ ok: false, error: 'RECOVERY_FAILED' });
+    }
+    const hash = crypto.createHash('sha256').update(Buffer.from(token, 'base64')).digest('base64');
+    if (!safeEqual(hash, profile.recoveryHash)) {
+      console.warn(`[Recovery] Wrong recovery code for ID ${personalId}`);
+      return ack({ ok: false, error: 'RECOVERY_FAILED' });
+    }
+    console.log(`[Recovery] Account ${personalId} recovered`);
+    ack({ ok: true, blob: profile.recoveryBlob });
   });
 
   // Public identity key of another user, for end-to-end encryption.

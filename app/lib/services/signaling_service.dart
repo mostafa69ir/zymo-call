@@ -331,6 +331,34 @@ class SignalingService {
     return completer.future.timeout(timeout, onTimeout: () => null);
   }
 
+  /// Saves this account's encrypted recovery backup on the server.
+  /// Returns null on success, otherwise an error code.
+  Future<String?> setRecovery({
+    required String authHash,
+    required Map<String, dynamic> blob,
+  }) async {
+    final res = await _request('set-recovery', {'authHash': authHash, 'blob': blob});
+    if (res == null) return 'NETWORK';
+    return res['ok'] == true ? null : '${res['error'] ?? 'UNKNOWN'}';
+  }
+
+  /// Asks for the encrypted backup of [personalId] using a recovery token.
+  Future<({Map<String, dynamic>? blob, String? error})> recoverAccount({
+    required String personalId,
+    required String authToken,
+  }) async {
+    final res = await _request(
+      'recover-account',
+      {'personalId': personalId, 'authToken': authToken},
+    );
+    if (res == null) return (blob: null, error: 'NETWORK');
+    final blob = res['blob'];
+    if (res['ok'] == true && blob is Map) {
+      return (blob: Map<String, dynamic>.from(blob), error: null);
+    }
+    return (blob: null, error: '${res['error'] ?? 'UNKNOWN'}');
+  }
+
   /// Looks up another user's public identity key.
   /// Returns (found: false) if the ID doesn't exist, key: null if they haven't
   /// updated to an app version with encryption, or null on network failure.
