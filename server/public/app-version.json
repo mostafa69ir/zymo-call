@@ -1,9 +1,9 @@
 {
   "android": {
-    "build": 10,
-    "version": "2.5.3",
-    "url": "https://zymoweb.com/downloads/ZymoCall-v2.5.3.apk",
-    "notes": ""
+    "build": 11,
+    "version": "2.6.0",
+    "url": "https://zymoweb.com/downloads/ZymoCall-v2.6.0.apk",
+    "notes": "End-to-end encrypted messages and files. Update required to keep chatting."
   },
   "ios": {
     "build": 0,
