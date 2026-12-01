@@ -43,6 +43,10 @@ class _ChatScreenState extends State<ChatScreen> {
   final Uuid _uuid = const Uuid();
 
   bool _isUploading = false;
+  final E2eeService _e2ee = E2eeService.instance;
+
+  /// The peer's new security code, when it changed and waits for review.
+  String? _pendingPeerKey;
   static const int _maxUploadBytes = 10 * 1024 * 1024; // 10 MB
 
   @override
@@ -51,7 +55,16 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.setActivePeer(widget.peerPersonalId);
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
+    _e2ee.changes.addListener(_refreshPendingKey);
+    _refreshPendingKey();
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+  }
+
+  Future<void> _refreshPendingKey() async {
+    final peer = widget.peerPersonalId;
+    final pending = await _e2ee.pendingKeyFor(peer);
+    if (!mounted || peer != widget.peerPersonalId) return;
+    if (pending != _pendingPeerKey) setState(() => _pendingPeerKey = pending);
   }
 
   @override
@@ -59,6 +72,8 @@ class _ChatScreenState extends State<ChatScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.peerPersonalId != widget.peerPersonalId) {
       _storage.setActivePeer(widget.peerPersonalId);
+      _pendingPeerKey = null;
+      _refreshPendingKey();
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
     }
   }
@@ -70,6 +85,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     _storage.changes.removeListener(_onMessagesChanged);
     _contacts.changes.removeListener(_onMessagesChanged);
+    _e2ee.changes.removeListener(_refreshPendingKey);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -287,6 +303,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _showSecurityCodeDialog() async {
+    if (_pendingPeerKey != null) return _showKeyChangeDialog();
     final myKey = await E2eeService.instance.ensureIdentity();
     var peerKey = await E2eeService.instance.pinnedKeyFor(widget.peerPersonalId);
     if (peerKey == null) {
@@ -348,6 +365,88 @@ class _ChatScreenState extends State<ChatScreen> {
         ],
       ),
     );
+  }
+
+  /// Shown when the peer's security code changed: explains the risk, shows the
+  /// new code to compare, and lets the user accept it.
+  Future<void> _showKeyChangeDialog() async {
+    final peerId = widget.peerPersonalId;
+    final newKey = await _e2ee.pendingKeyFor(peerId);
+    if (newKey == null || !mounted) return;
+    final myKey = await _e2ee.ensureIdentity();
+    final groups = await E2eeCrypto.safetyNumber(
+      idA: widget.myPersonalId,
+      keyA: myKey,
+      idB: peerId,
+      keyB: newKey,
+    );
+    if (!mounted) return;
+    final name = _contacts.displayNameFor(peerId);
+    final rows = [
+      for (var i = 0; i < groups.length; i += 4) groups.sublist(i, i + 4).join('   '),
+    ];
+    final accept = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.gpp_maybe_outlined, color: Colors.orange, size: 32),
+        title: const Text('Security code changed'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "$name's security code is different from before. This can happen if their "
+                'Zymo Call data was reset or moved to another device, but it can also mean '
+                'someone is trying to read your messages. Only accept after comparing codes.',
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Before accepting, ask them on a video call or in person to open this chat, '
+                'tap the shield icon and read their code. It should match this one:',
+              ),
+              const SizedBox(height: 14),
+              Center(
+                child: SelectableText(
+                  rows.join('\n'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 17,
+                    height: 1.6,
+                    letterSpacing: 1.2,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Messages they sent with the new code are on hold and will appear after you accept.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Codes match, accept'),
+          ),
+        ],
+      ),
+    );
+    if (accept != true || !mounted) return;
+    final released = await SecureMessaging.acceptNewKey(peerId, myId: widget.myPersonalId);
+    for (final msg in released) {
+      await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
+    }
+    _showSnack(released.isEmpty
+        ? 'New security code accepted.'
+        : 'New security code accepted. ${released.length} held message(s) shown.');
   }
 
   void _openFullScreenImage(String url, String title) {
@@ -671,8 +770,10 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Verify security code',
-            icon: const Icon(Icons.verified_user_outlined, size: 21),
+            tooltip: _pendingPeerKey != null ? 'Security code changed' : 'Verify security code',
+            icon: _pendingPeerKey != null
+                ? const Icon(Icons.gpp_maybe_outlined, size: 22, color: Colors.orange)
+                : const Icon(Icons.verified_user_outlined, size: 21),
             onPressed: _showSecurityCodeDialog,
           ),
           IconButton(
@@ -706,6 +807,32 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       body: Column(
         children: [
+          if (_pendingPeerKey != null)
+            Material(
+              color: Colors.orange.withValues(alpha: isDark ? 0.18 : 0.12),
+              child: InkWell(
+                onTap: _showKeyChangeDialog,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.gpp_maybe_outlined, color: Colors.orange, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          "$displayName's security code changed. Messages are paused until you review it.",
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _showKeyChangeDialog,
+                        child: const Text('Review'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           Expanded(
             child: messages.isEmpty
                 ? Center(
