@@ -51,6 +51,25 @@ class E2eeService {
 
   Future<void> _load() => _loading ??= _doLoad();
 
+  /// The identity seed (base64), for the encrypted account recovery backup.
+  Future<String> exportSeedB64() async {
+    await _load();
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_identityKey)!;
+  }
+
+  /// Replaces this device's identity with one restored from a recovery backup.
+  /// Pinned contact keys are kept.
+  Future<void> restoreIdentity(String seedB64) async {
+    if (base64Decode(seedB64).length != 32) throw ArgumentError('Invalid identity seed');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_identityKey, seedB64);
+    _identity = null;
+    _publicKeyB64 = null;
+    _loading = null;
+    await _load();
+  }
+
   Future<void> _doLoad() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString(_identityKey);

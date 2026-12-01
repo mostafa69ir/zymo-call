@@ -76,6 +76,17 @@ Each file is encrypted with a fresh random AES-256-GCM key and uploaded as an op
 - **Key change:** if a contact's key later differs from the pinned key, sending is **blocked**, incoming messages are **held** unread, and the chat shows a warning. The user can review the new safety number and, after comparing it with the contact, accept the new key; held messages are then decrypted and shown. Nothing is trusted silently.
 - **Safety number:** both users can compare a 60-digit code (SHA-256 of both IDs and public keys, shown as 12 groups of 5 digits) in person or over a call to rule out a man-in-the-middle.
 
+### Account recovery
+
+Users can create a **recovery code**: 24 characters from a 31-character alphabet (about 119 bits), generated on the device. From the code and the Personal ID the app derives, with HKDF-SHA256 (salt `zymo-recovery-v1`):
+
+- an **auth token** (`info = "auth|<id>"`). The server stores only `SHA-256(token)`;
+- an **encryption key** (`info = "enc|<id>"`), used with AES-256-GCM (AAD `zymo-recovery-v1|<id>`) to seal a backup containing the device ID and the identity key seed.
+
+The server stores the hash and the sealed backup, which it cannot open. To recover, a new device sends the ID and the auth token; if `SHA-256(token)` matches, the server returns the sealed backup, and the device decrypts it and becomes the same account **with the same identity key**, so contacts see no security-code change. Recovery attempts are rate limited per IP and per ID. Chat history is stored only on devices and is not part of the backup.
+
+Anyone who has both the Personal ID and the recovery code can take over the account and read new messages, so users are told to store the code privately. The code is also kept on the device so it can be shown again from Settings.
+
 ### Calls
 
 Audio and video use WebRTC, which always encrypts media with DTLS-SRTP. When a TURN relay is used, it forwards encrypted packets and cannot decrypt them. Call signaling (SDP/ICE) passes through the server and is authenticated but not end-to-end encrypted.

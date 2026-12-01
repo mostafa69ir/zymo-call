@@ -14,6 +14,7 @@ Live instance: <https://call.zymoweb.com> · Downloads: <https://zymoweb.com/dow
 - **End-to-end encrypted chat and file sharing.** Messages and attachments are encrypted on the device; the server only relays ciphertext. See [SECURITY.md](SECURITY.md) for the protocol.
 - **Safety numbers** to verify a contact's identity key, with trust-on-first-use key pinning and blocking on key change.
 - **Personal IDs** instead of phone numbers — no SIM, email or account with a third party needed.
+- **Account recovery codes** to move an ID to a new phone or browser, with the same encryption identity.
 - **Any-to-any:** Web ↔ Android ↔ iOS.
 - **Installable PWA** with automatic updates, plus native Android APK and iOS builds that prompt when a new version is available.
 - **Push wake-up** for incoming calls (Web Push, FCM, APNs VoIP) — optional.
