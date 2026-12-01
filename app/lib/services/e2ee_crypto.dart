@@ -31,11 +31,13 @@ class EncryptedFile {
 /// Every device has a long-term X25519 identity key pair. For each message the
 /// sender makes a fresh ephemeral X25519 key pair and derives the message key:
 ///
-///   ikm = X25519(eph, recipientIdentity) || X25519(senderIdentity, recipientIdentity)
-///   key = HKDF-SHA256(ikm, salt = "zymo-e2ee-v1", info = "msg|<fromId>|<toId>|<epk>")
+/// ```text
+/// ikm = X25519(eph, recipientIdentity) || X25519(senderIdentity, recipientIdentity)
+/// key = HKDF-SHA256(ikm, salt = "zymo-e2ee-v1", info = "msg|<fromId>|<toId>|<epk>")
+/// ```
 ///
 /// The payload (JSON) is sealed with AES-256-GCM using a random 12-byte nonce
-/// and AAD = "zymo-e2ee-v1|<fromId>|<toId>". The first DH term gives
+/// and AAD `zymo-e2ee-v1|<fromId>|<toId>`. The first DH term gives
 /// per-message keys; the second authenticates the sender, since only the
 /// holder of the sender's identity key can produce it. The server only relays
 /// {v, spk, epk, n, ct, tag} and can't read or alter it undetected.
@@ -67,7 +69,7 @@ class E2eeCrypto {
       _x25519.newKeyPairFromSeed(seed);
 
   static Future<String> publicKeyB64Of(SimpleKeyPair pair) async {
-    final pub = await pair.extractPublicKey() as SimplePublicKey;
+    final pub = await pair.extractPublicKey();
     return base64Encode(pub.bytes);
   }
 
