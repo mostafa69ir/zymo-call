@@ -1,7 +1,7 @@
 name: zymo_call
 description: Cross-platform P2P 1-on-1 WebRTC video calling app with Personal IDs & background push wake-up (call.zymoweb.com).
 publish_to: 'none'
-version: 2.7.1+14
+version: 2.7.2+15
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -30,3 +30,12 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  # Persian + Latin font shipped with the app (SIL OFL 1.1), so nothing is
+  # fetched from Google's font servers, which are blocked in Iran.
+  fonts:
+    - family: Vazirmatn
+      fonts:
+        - asset: assets/fonts/Vazirmatn-Regular.ttf
+        - asset: assets/fonts/Vazirmatn-Bold.ttf
+          weight: 700

@@ -9,7 +9,9 @@ $TokenFile = Join-Path $RootDir ".deploy_token"
 Write-Host "==> 1/4 Building Flutter Web (release)..." -ForegroundColor Cyan
 Push-Location $AppDir
 try {
-    flutter build web --release --no-tree-shake-icons
+    # --no-web-resources-cdn: serve CanvasKit from our own server instead of
+    # www.gstatic.com, which is blocked in Iran (the app stayed a white page).
+    flutter build web --release --no-tree-shake-icons --no-web-resources-cdn
 } finally {
     Pop-Location
 }
