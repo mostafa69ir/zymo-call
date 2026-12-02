@@ -60,6 +60,9 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      // Bundled font: on the web Flutter would otherwise download Roboto and
+      // fallback fonts from fonts.gstatic.com, which is blocked in Iran.
+      fontFamily: 'Vazirmatn',
       colorScheme: scheme,
       scaffoldBackgroundColor: lightScaffold,
       appBarTheme: const AppBarTheme(
@@ -131,6 +134,9 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      // Bundled font: on the web Flutter would otherwise download Roboto and
+      // fallback fonts from fonts.gstatic.com, which is blocked in Iran.
+      fontFamily: 'Vazirmatn',
       colorScheme: scheme,
       scaffoldBackgroundColor: darkScaffold,
       appBarTheme: const AppBarTheme(
