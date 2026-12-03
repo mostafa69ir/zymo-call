@@ -370,6 +370,29 @@ function buildIceServers() {
     { urls: 'stun:stun.cloudflare.com:3478' },
   ];
 
+  // Own TURN relay (coturn with use-auth-secret): short-lived credentials made
+  // from TURN_SECRET, so the shared secret itself never leaves the server.
+  // TURNS on port 443 comes first: it looks like normal HTTPS traffic and gets
+  // through restricted networks (e.g. in Iran) most often.
+  if (process.env.TURN_SECRET) {
+    const host = (process.env.TURN_HOST || 'turn.zymoweb.com').trim();
+    const ttlSeconds = 12 * 60 * 60;
+    const username = `${Math.floor(Date.now() / 1000) + ttlSeconds}:zymo`;
+    const credential = crypto
+      .createHmac('sha1', process.env.TURN_SECRET.trim())
+      .update(username)
+      .digest('base64');
+    servers.push({
+      urls: [
+        `turns:${host}:443?transport=tcp`,
+        `turn:${host}:3478?transport=udp`,
+        `turn:${host}:3478?transport=tcp`,
+      ],
+      username,
+      credential,
+    });
+  }
+
   // Optional TURN relay configured via cPanel env vars (critical for Symmetric NAT / restricted networks)
   if (process.env.TURN_URLS) {
     const urls = process.env.TURN_URLS.split(',')
@@ -381,7 +404,7 @@ function buildIceServers() {
       if (process.env.TURN_CREDENTIAL) turnEntry.credential = process.env.TURN_CREDENTIAL;
       servers.push(turnEntry);
     }
-  } else {
+  } else if (!process.env.TURN_SECRET) {
     servers.push({ urls: 'stun:stun.l.google.com:19302' });
   }
 
