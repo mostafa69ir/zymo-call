@@ -19,7 +19,24 @@
   <title>Zymo Call</title>
   <link rel="manifest" href="manifest.json">
 </head>
-<body>
+<body style="margin:0;background:#0B141A;">
+  <!-- Shown until Flutter draws its first frame: the app is ~10 MB, which
+       takes a while on slow mobile networks. -->
+  <div id="zc-loading" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;color:#E9EDEF;background:#0B141A;">
+    <img src="icons/Icon-192.png" alt="" width="84" height="84" style="border-radius:20px;">
+    <div style="margin-top:22px;font-size:18px;font-weight:600;">Zymo Call</div>
+    <div style="margin-top:10px;font-size:14px;color:#8696A0;" dir="auto">Loading… در حال بارگذاری…</div>
+    <div style="margin-top:22px;width:160px;height:4px;border-radius:2px;background:#202C33;overflow:hidden;">
+      <div style="width:40%;height:100%;background:#00A884;animation:zc 1.2s ease-in-out infinite;"></div>
+    </div>
+    <style>@keyframes zc{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}</style>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('zc-loading');
+      if (el) el.remove();
+    });
+  </script>
   <script src="ringtone.js"></script>
   <script src="web_push.js"></script>
   <script src="update.js"></script>
