@@ -9,7 +9,7 @@ class AppInfo {
   static const String developerNameFa = 'مصطفی خادم حسینی';
   static const String developerNameEn = 'Mostafa Khadem Hosseini';
   static const String website = 'https://zymoweb.com';
-  static const String callPortal = 'https://app.zymoweb.com';
+  static const String callPortal = 'https://web.zymoweb.com';
   static const String email = 'info@zymoweb.com';
   static const String sourceCode = 'https://github.com/mostafa69ir/zymo-call';
   static const String license = 'GNU AGPL v3.0 or later';

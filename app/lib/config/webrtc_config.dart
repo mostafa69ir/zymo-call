@@ -4,13 +4,14 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 class WebRtcConfig {
   WebRtcConfig._();
 
-  /// Addresses of the same server, tried in this order. Some networks
-  /// (e.g. Hamrah-e Aval in Iran) block call.zymoweb.com by name, so the
-  /// neutral app.zymoweb.com comes first and a mirror on another network last.
+  /// Addresses of the same server, tried in this order by the apps. The
+  /// main address works almost everywhere; in Iran it is blocked, and the
+  /// mirror on the Hetzner server (web.zymoweb.com) is the one that works
+  /// there (tested from Karaj on home and mobile internet).
   static const List<String> serverUrls = [
-    'https://app.zymoweb.com',
     'https://call.zymoweb.com',
     'https://web.zymoweb.com',
+    'https://app.zymoweb.com',
   ];
 
   static int _server = 0;
@@ -41,7 +42,7 @@ class WebRtcConfig {
   }
 
   /// Base URL used when generating shareable room invite links.
-  static const String webBaseUrl = 'https://app.zymoweb.com';
+  static const String webBaseUrl = 'https://web.zymoweb.com';
 
   /// Generates a direct shareable web link that auto-fills the room ID.
   static String shareableRoomUrl(String roomId) => '$webBaseUrl/?room=$roomId';
