@@ -49,6 +49,24 @@ class _CallScreenState extends State<CallScreen> {
 
   // Live call duration timer
   Timer? _durationTimer;
+
+  // Video calls: the control bar hides a few seconds after the call connects
+  // so it does not cover the picture; a tap on the screen brings it back.
+  bool _controlsVisible = true;
+  Timer? _hideControlsTimer;
+
+  void _armHideControls() {
+    _hideControlsTimer?.cancel();
+    if (!widget.isVideoCall || !_wasConnected) return;
+    _hideControlsTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _controlsVisible = false);
+    });
+  }
+
+  void _toggleControls() {
+    setState(() => _controlsVisible = !_controlsVisible);
+    if (_controlsVisible) _armHideControls();
+  }
   int _elapsedSeconds = 0;
 
   // Draggable local/remote PiP position & swap state (video calls only)
@@ -129,6 +147,7 @@ class _CallScreenState extends State<CallScreen> {
         _disconnectCloseTimer = null;
         RingtoneService.setKeepScreenOn(true);
         _startDurationTimer();
+        _armHideControls();
       } else if ((state == CallConnectionState.reconnecting ||
               state == CallConnectionState.peerDisconnected) &&
           _wasConnected) {
@@ -456,6 +475,7 @@ class _CallScreenState extends State<CallScreen> {
     _isCleaningUp = true;
     _disconnectCloseTimer?.cancel();
     _durationTimer?.cancel();
+    _hideControlsTimer?.cancel();
 
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(false);
@@ -568,6 +588,15 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                   _buildVoiceOrWaitingOverlay(statusText),
                 ],
+
+                // Tap anywhere on the picture: show or hide the controls.
+                if (widget.isVideoCall)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _toggleControls,
+                    ),
+                  ),
 
                 // 2. Top status & Peer/Room pill bar
                 Positioned(
@@ -763,12 +792,24 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                   ),
 
-                // 4. Floating bottom control bar
+                // 4. Floating bottom control bar (fades away during video calls)
                 Positioned(
                   left: 16,
                   right: 16,
                   bottom: padding.bottom + 24,
-                  child: Center(
+                  child: IgnorePointer(
+                   ignoring: !_controlsVisible,
+                   child: AnimatedSlide(
+                    offset: _controlsVisible ? Offset.zero : const Offset(0, 0.6),
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOut,
+                    child: AnimatedOpacity(
+                    opacity: _controlsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: Listener(
+                    // Any press on the bar keeps it on screen a little longer.
+                    onPointerDown: (_) => _armHideControls(),
+                    child: Center(
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
@@ -851,7 +892,7 @@ class _CallScreenState extends State<CallScreen> {
                         ],
                       ),
                     ),
-                  ),
+                  ))))),
                 ),
               ],
             );
