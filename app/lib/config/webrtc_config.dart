@@ -4,31 +4,35 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 class WebRtcConfig {
   WebRtcConfig._();
 
-  /// Main server and the mirror for networks that block it (e.g. some
-  /// mobile operators in Iran). The mirror forwards to the same server.
-  static const String primaryServerUrl = 'https://call.zymoweb.com';
-  static const String mirrorServerUrl = 'https://ir.zymoweb.com';
+  /// Addresses of the same server, tried in this order. Some networks
+  /// (e.g. Hamrah-e Aval in Iran) block call.zymoweb.com by name, so the
+  /// neutral app.zymoweb.com comes first and a mirror on another network last.
+  static const List<String> serverUrls = [
+    'https://app.zymoweb.com',
+    'https://call.zymoweb.com',
+    'https://web.zymoweb.com',
+  ];
 
-  static bool _useMirror = false;
+  static int _server = 0;
 
   /// Signaling server. On the web this is the address the page was opened
-  /// from, so the mirror site talks to the mirror.
+  /// from, so each address talks to itself.
   static String get signalingServerUrl {
     if (kIsWeb) {
       final origin = Uri.base.origin;
-      if (origin == mirrorServerUrl || origin == primaryServerUrl) return origin;
-      return primaryServerUrl;
+      if (serverUrls.contains(origin)) return origin;
+      return serverUrls.first;
     }
-    return _useMirror ? mirrorServerUrl : primaryServerUrl;
+    return serverUrls[_server];
   }
 
-  /// Native apps: switch between the main server and the mirror.
-  static void switchServer() => _useMirror = !_useMirror;
+  /// Native apps: move on to the next address.
+  static void switchServer() => _server = (_server + 1) % serverUrls.length;
 
   /// Files on our server, rewritten to whichever address works here.
   static String? ownFileUrl(String? url) {
     if (url == null) return null;
-    for (final base in [primaryServerUrl, mirrorServerUrl]) {
+    for (final base in serverUrls) {
       if (url.startsWith('$base/uploads/')) {
         return '$signalingServerUrl${url.substring(base.length)}';
       }
@@ -37,7 +41,7 @@ class WebRtcConfig {
   }
 
   /// Base URL used when generating shareable room invite links.
-  static const String webBaseUrl = 'https://call.zymoweb.com';
+  static const String webBaseUrl = 'https://app.zymoweb.com';
 
   /// Generates a direct shareable web link that auto-fills the room ID.
   static String shareableRoomUrl(String roomId) => '$webBaseUrl/?room=$roomId';
