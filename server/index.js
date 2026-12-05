@@ -1057,9 +1057,11 @@ io.on('connection', (socket) => {
       type: 'incoming_call',
     });
 
-    // For iOS/Web PWA users, repeat Web Push ring alert 2 more times (every 4s) until answered/cancelled
+    // iPhone / web app users: a web page cannot play a ringtone in the background,
+    // so the notification is repeated (same tag, renotify) every 3 s for about
+    // 30 s, which sounds like a phone ringing, until answered or cancelled.
     if (targetProfile.webPushSubscription && pushResult.webPush && pushResult.webPush.sent) {
-      for (const delayMs of [4000, 8000]) {
+      for (let delayMs = 3000; delayMs <= 30000; delayMs += 3000) {
         const timer = setTimeout(async () => {
           const stillPending = pendingCalls.get(roomId);
           if (!stillPending) return;
