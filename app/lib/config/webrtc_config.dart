@@ -1,9 +1,40 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 /// Central WebRTC and signaling configuration for call.zymoweb.com.
 class WebRtcConfig {
   WebRtcConfig._();
 
-  /// Signaling server & hosted Flutter Web domain.
-  static const String signalingServerUrl = 'https://call.zymoweb.com';
+  /// Main server and the mirror for networks that block it (e.g. some
+  /// mobile operators in Iran). The mirror forwards to the same server.
+  static const String primaryServerUrl = 'https://call.zymoweb.com';
+  static const String mirrorServerUrl = 'https://ir.zymoweb.com';
+
+  static bool _useMirror = false;
+
+  /// Signaling server. On the web this is the address the page was opened
+  /// from, so the mirror site talks to the mirror.
+  static String get signalingServerUrl {
+    if (kIsWeb) {
+      final origin = Uri.base.origin;
+      if (origin == mirrorServerUrl || origin == primaryServerUrl) return origin;
+      return primaryServerUrl;
+    }
+    return _useMirror ? mirrorServerUrl : primaryServerUrl;
+  }
+
+  /// Native apps: switch between the main server and the mirror.
+  static void switchServer() => _useMirror = !_useMirror;
+
+  /// Files on our server, rewritten to whichever address works here.
+  static String? ownFileUrl(String? url) {
+    if (url == null) return null;
+    for (final base in [primaryServerUrl, mirrorServerUrl]) {
+      if (url.startsWith('$base/uploads/')) {
+        return '$signalingServerUrl${url.substring(base.length)}';
+      }
+    }
+    return null;
+  }
 
   /// Base URL used when generating shareable room invite links.
   static const String webBaseUrl = 'https://call.zymoweb.com';

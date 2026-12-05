@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/webrtc_config.dart';
+
 /// Latest native release, as published in `web/app-version.json`.
 class NativeRelease {
   const NativeRelease({
@@ -26,7 +28,7 @@ class NativeRelease {
 class NativeUpdateService {
   NativeUpdateService._();
 
-  static const String _manifestUrl = 'https://call.zymoweb.com/app-version.json';
+  static String get _manifestUrl => '${WebRtcConfig.signalingServerUrl}/app-version.json';
 
   static String? get _platformKey {
     if (kIsWeb) return null;
