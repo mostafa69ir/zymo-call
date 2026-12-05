@@ -1,6 +1,10 @@
 package com.example.zymo_call
 
+import android.content.Intent
 import android.media.AudioAttributes
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.view.WindowManager
@@ -31,6 +35,29 @@ class MainActivity : FlutterActivity() {
                     }
                     "stop" -> {
                         stopTone()
+                        result.success(null)
+                    }
+                    "startKeepAlive" -> {
+                        KeepAliveService.start(applicationContext)
+                        result.success(null)
+                    }
+                    "stopKeepAlive" -> {
+                        KeepAliveService.stop(applicationContext)
+                        result.success(null)
+                    }
+                    "isBatteryOptimized" -> {
+                        val pm = getSystemService(POWER_SERVICE) as PowerManager
+                        result.success(!pm.isIgnoringBatteryOptimizations(packageName))
+                    }
+                    "askBatteryExemption" -> {
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    .setData(Uri.parse("package:$packageName"))
+                            )
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
                         result.success(null)
                     }
                     "setKeepScreenOn" -> {

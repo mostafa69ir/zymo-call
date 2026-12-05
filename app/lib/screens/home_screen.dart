@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../config/app_info.dart';
@@ -11,6 +12,7 @@ import '../services/call_history_service.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/e2ee_service.dart';
+import '../services/keep_alive_service.dart';
 import '../services/native_update_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/recovery_service.dart';
@@ -196,6 +198,43 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Android: stay connected in the background so calls ring without Google
+  /// push (blocked in Iran). Asks once to lift the phone's battery limit.
+  Future<void> _startKeepAlive() async {
+    if (!KeepAliveService.isSupported) return;
+    // Android 13+: the incoming-call screen and "Ready for calls" need it.
+    await Permission.notification.request();
+    await KeepAliveService.start();
+    if (!await KeepAliveService.shouldAskBatteryExemption() || !mounted) return;
+    final allow = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Get calls in the background'),
+        content: const Text(
+          'To ring when Zymo Call is closed, the phone must not put it to sleep. '
+          'On the next screen, choose "Allow".\n\n'
+          'برای اینکه وقتی Zymo Call بسته است تماس زنگ بخورد، گوشی نباید آن را به خواب ببرد. '
+          'در صفحه‌ی بعد «Allow» را بزنید.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (allow == true) {
+      await KeepAliveService.askBatteryExemption();
+    } else {
+      await KeepAliveService.skipBatteryExemption();
+    }
+  }
+
   void _setupSignalingAndPush() {
     _signaling.onConnected = () {
       if (mounted) setState(() {});
@@ -209,6 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
       setState(() => _isRegistered = true);
       _maybeRemindBackup();
+      _startKeepAlive();
       if (widget.autoJoinFromNotification &&
           widget.initialRoomId != null &&
           !_handledAutoJoin) {
