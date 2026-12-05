@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../config/webrtc_config.dart';
 import 'chat_storage_service.dart';
 import 'e2ee_crypto.dart';
 import 'e2ee_service.dart';
@@ -165,9 +166,9 @@ class SecureMessaging {
   }) {
     final a = payload['a'];
     final att = a is Map ? Map<String, dynamic>.from(a) : null;
-    String? url = att?['u']?.toString();
-    // Only accept attachments hosted on our own server.
-    if (url != null && !url.startsWith('https://call.zymoweb.com/uploads/')) url = null;
+    // Only accept attachments hosted on our own server (main or mirror),
+    // pointed at whichever of the two works on this network.
+    final String? url = WebRtcConfig.ownFileUrl(att?['u']?.toString());
     return ChatMessage(
       id: id,
       fromId: fromId,

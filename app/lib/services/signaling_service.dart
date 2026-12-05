@@ -60,6 +60,8 @@ class SignalingService {
   SignalPayloadCallback? onAnswer;
   SignalPayloadCallback? onIceCandidate;
 
+  int _connectErrors = 0;
+
   bool get isConnected => _socket?.connected ?? false;
   String? get currentRoomId => _currentRoomId;
   String? get registeredPersonalId => _registeredPersonalId;
@@ -79,11 +81,13 @@ class SignalingService {
         .setReconnectionAttempts(999)
         .setReconnectionDelay(1500)
         .setTimeout(20000)
+        .enableForceNew()
         .build();
 
     _socket = io.io(WebRtcConfig.signalingServerUrl, options);
 
     _socket!.onConnect((_) {
+      _connectErrors = 0;
       debugPrint('[Signaling] Connected (${_socket?.id})');
       onConnected?.call();
       if (_registeredPersonalId != null) {
@@ -101,6 +105,17 @@ class SignalingService {
 
     _socket!.onConnectError((error) {
       debugPrint('[Signaling] Connect error: $error');
+      _connectErrors++;
+      // Native apps: after two failures try the other address (main / mirror).
+      if (!kIsWeb && _connectErrors >= 2) {
+        _connectErrors = 0;
+        WebRtcConfig.switchServer();
+        debugPrint('[Signaling] Switching to ${WebRtcConfig.signalingServerUrl}');
+        final old = _socket;
+        _socket = null;
+        old?.dispose();
+        connect();
+      }
     });
 
     // --- Dynamic STUN/TURN configuration from server ---
