@@ -341,6 +341,103 @@ app.get('/health', (_req, res) => {
   });
 });
 
+// ---- Zymo Player: add an IPTV account to a TV from a phone ---------------
+// The TV makes a key pair and shows a QR code with a random code and its
+// public key (in the URL fragment, which browsers never send to a server).
+// The phone locks the account details with that key and posts the locked
+// box here; the TV fetches it and opens it. This server only ever holds the
+// locked box, for at most 10 minutes, and cannot read it.
+const PAIR_TTL_MS = 10 * 60 * 1000;
+const PAIR_MAX = 5000;
+const pairSlots = new Map(); // code -> { createdAt, box, result }
+const PAIR_CODE = /^[a-z2-9]{10,16}$/;
+
+function pairSweep() {
+  const now = Date.now();
+  for (const [code, slot] of pairSlots) {
+    if (now - slot.createdAt > PAIR_TTL_MS) pairSlots.delete(code);
+  }
+}
+setInterval(pairSweep, 60 * 1000);
+
+function pairCode(req, res) {
+  const code = String(req.params.code || '').toLowerCase();
+  if (!PAIR_CODE.test(code)) {
+    res.status(400).json({ ok: false, error: 'BAD_CODE' });
+    return null;
+  }
+  return code;
+}
+
+// TV: open a slot for its code.
+app.post('/api/pair/:code/open', (req, res) => {
+  const code = pairCode(req, res);
+  if (!code) return;
+  if (!rateLimit(`pair-open:${requestIp(req)}`, 30, 10 * 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+  }
+  if (pairSlots.size >= PAIR_MAX) pairSweep();
+  if (pairSlots.size >= PAIR_MAX) return res.status(503).json({ ok: false, error: 'BUSY' });
+  if (!pairSlots.has(code)) pairSlots.set(code, { createdAt: Date.now(), box: null, result: null });
+  return res.json({ ok: true, ttlSec: PAIR_TTL_MS / 1000 });
+});
+
+// Phone: leave the locked details for the TV.
+app.post('/api/pair/:code', (req, res) => {
+  const code = pairCode(req, res);
+  if (!code) return;
+  if (!rateLimit(`pair-send:${requestIp(req)}`, 20, 10 * 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+  }
+  const slot = pairSlots.get(code);
+  if (!slot) return res.status(404).json({ ok: false, error: 'EXPIRED' });
+  const { pk, nonce, box } = req.body || {};
+  const b64 = /^[A-Za-z0-9+/=_-]+$/;
+  if (![pk, nonce, box].every((v) => typeof v === 'string' && b64.test(v)) || box.length > 8192) {
+    return res.status(400).json({ ok: false, error: 'BAD_BOX' });
+  }
+  slot.box = { pk, nonce, box };
+  slot.result = null;
+  return res.json({ ok: true });
+});
+
+// TV: fetch the locked details (204 until the phone has sent them).
+app.get('/api/pair/:code', (req, res) => {
+  const code = pairCode(req, res);
+  if (!code) return;
+  const slot = pairSlots.get(code);
+  if (!slot) return res.status(404).json({ ok: false, error: 'EXPIRED' });
+  if (!slot.box) return res.status(204).end();
+  const box = slot.box;
+  slot.box = null;
+  return res.json({ ok: true, ...box });
+});
+
+// TV: tell the phone whether the account worked (no account details here).
+app.post('/api/pair/:code/result', (req, res) => {
+  const code = pairCode(req, res);
+  if (!code) return;
+  const slot = pairSlots.get(code);
+  if (!slot) return res.status(404).json({ ok: false, error: 'EXPIRED' });
+  const ok = req.body?.ok === true;
+  const error = typeof req.body?.error === 'string' ? req.body.error.slice(0, 200) : null;
+  slot.result = { ok, error };
+  return res.json({ ok: true });
+});
+
+// Phone: wait for the TV's answer.
+app.get('/api/pair/:code/result', (req, res) => {
+  const code = pairCode(req, res);
+  if (!code) return;
+  const slot = pairSlots.get(code);
+  if (!slot) return res.status(404).json({ ok: false, error: 'EXPIRED' });
+  if (!slot.result) return res.status(204).end();
+  const result = slot.result;
+  if (result.ok) pairSlots.delete(code);
+  else slot.result = null;
+  return res.json(result);
+});
+
 // Public VAPID key for iOS 16.4+ PWA & Web Push subscriptions
 app.get('/api/push/vapid-public-key', (_req, res) => {
   const publicKey = getVapidPublicKey();
