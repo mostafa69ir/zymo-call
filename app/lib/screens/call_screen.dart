@@ -850,7 +850,7 @@ class _CallScreenState extends State<CallScreen> {
                                 setState(() => _webrtc.toggleCamera());
                               },
                             ),
-                          if (widget.isVideoCall && !kIsWeb)
+                          if (widget.isVideoCall && _webrtc.canSwitchCamera)
                             _ControlButton(
                               icon: Icons.cameraswitch_rounded,
                               tooltip: 'Switch camera',
