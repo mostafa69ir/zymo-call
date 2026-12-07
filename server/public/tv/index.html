@@ -15,18 +15,27 @@
  .send{width:100%;margin-top:22px;padding:14px;border:0;border-radius:26px;background:#F5A524;color:#0B0F17;font-size:17px;font-weight:700}
  .send:disabled{opacity:.55}
  #msg{margin-top:16px;line-height:1.55} .ok{color:#7EE2A8} .err{color:#FF8A8A}
+ .tabs{display:flex;gap:8px;margin:0 0 6px} .tabs button{flex:1;padding:11px;border-radius:22px;border:1px solid #273042;background:#141B27;color:#E8ECF2;font-size:15px}
+ .tabs button.on{background:#F5A524;border-color:#F5A524;color:#0B0F17;font-weight:700}
+ .hide{display:none}
  .lock{font-size:13px;color:#7c8696;margin-top:22px;line-height:1.5}
 </style>
 </head>
 <body><main>
 <h1>Zymo Player</h1>
-<p>Enter the Xtream Codes details your IPTV provider gave you. They go to the TV that showed you the code.
-<span class="fa">مشخصات Xtream Codes را وارد کنید؛ به تلویزیونی که کد را نشان داد فرستاده می‌شود.</span></p>
+<p>Enter the Xtream Codes details or the M3U playlist link your IPTV provider gave you. They go to the TV that showed you the code.
+<span class="fa">مشخصات Xtream Codes یا لینک پلی‌لیست M3U را وارد کنید؛ به تلویزیونی که کد را نشان داد فرستاده می‌شود.</span></p>
+<div class="tabs"><button type="button" id="tx" class="on">Xtream Codes</button><button type="button" id="tm">M3U link · لینک M3U</button></div>
 <form id="f" autocomplete="off">
  <label>Name (optional) · نام</label><input name="name">
+ <div id="xt">
  <label>Server, e.g. http://example.com:8080 · سرور</label><input name="server" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
  <label>Username · نام کاربری</label><input name="user" autocapitalize="off" autocorrect="off" spellcheck="false" required>
  <label>Password · رمز</label><input name="pass" type="password" required>
+ </div>
+ <div id="m3" class="hide">
+ <label>Playlist link (M3U / M3U8) · لینک پلی‌لیست</label><input name="m3u" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/playlist.m3u">
+ </div>
  <button class="send" id="b">Add to TV · افزودن به تلویزیون</button>
 </form>
 <div id="msg"></div>
@@ -75,11 +84,27 @@
     }, 2000);
   }
 
+  var mode = 'xtream';
+  function setMode(m) {
+    mode = m;
+    document.getElementById('xt').className = m === 'xtream' ? '' : 'hide';
+    document.getElementById('m3').className = m === 'm3u' ? '' : 'hide';
+    document.getElementById('tx').className = m === 'xtream' ? 'on' : '';
+    document.getElementById('tm').className = m === 'm3u' ? 'on' : '';
+    ['server', 'user', 'pass'].forEach(function (n) { document.querySelector('[name=' + n + ']').required = m === 'xtream'; });
+    document.querySelector('[name=m3u]').required = m === 'm3u';
+  }
+  document.getElementById('tx').addEventListener('click', function () { setMode('xtream'); });
+  document.getElementById('tm').addEventListener('click', function () { setMode('m3u'); });
+
   document.getElementById('f').addEventListener('submit', function (e) {
     e.preventDefault();
     var f = new FormData(e.target);
-    var data = { type: 'xtream', name: '', server: '', user: '', pass: '' };
-    f.forEach(function (v, k) { data[k] = String(v).trim(); });
+    var all = {};
+    f.forEach(function (v, k) { all[k] = String(v).trim(); });
+    var data = mode === 'm3u'
+      ? { type: 'm3u', name: all.name || '', m3u: all.m3u || '' }
+      : { type: 'xtream', name: all.name || '', server: all.server || '', user: all.user || '', pass: all.pass || '' };
     var mine = nacl.box.keyPair();
     var nonce = nacl.randomBytes(nacl.box.nonceLength);
     var box = nacl.box(new TextEncoder().encode(JSON.stringify(data)), nonce, pk, mine.secretKey);
