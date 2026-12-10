@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Zymo Player · Add account to TV</title>
+<style>
+ body{margin:0;background:#0B0F17;color:#E8ECF2;font:16px system-ui,-apple-system,sans-serif}
+ main{max-width:460px;margin:0 auto;padding:28px 20px}
+ h1{font-size:22px;margin:0 0 4px} p{color:#9AA4B2;margin:0 0 18px;line-height:1.55}
+ .fa{direction:rtl;text-align:right;display:block;margin-top:4px}
+ label{display:block;font-size:13px;color:#9AA4B2;margin:14px 0 6px}
+ input{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #273042;background:#141B27;color:#E8ECF2;font-size:16px}
+ .send{width:100%;margin-top:22px;padding:14px;border:0;border-radius:26px;background:#F5A524;color:#0B0F17;font-size:17px;font-weight:700}
+ .send:disabled{opacity:.55}
+ #msg{margin-top:16px;line-height:1.55} .ok{color:#7EE2A8} .err{color:#FF8A8A}
+ .tabs{display:flex;gap:8px;margin:0 0 6px} .tabs button{flex:1;padding:11px;border-radius:22px;border:1px solid #273042;background:#141B27;color:#E8ECF2;font-size:15px}
+ .tabs button.on{background:#F5A524;border-color:#F5A524;color:#0B0F17;font-weight:700}
+ .hide{display:none}
+ .lock{font-size:13px;color:#7c8696;margin-top:22px;line-height:1.5}
+</style>
+</head>
+<body><main>
+<h1>Zymo Player</h1>
+<p>Enter the Xtream Codes details or the M3U playlist link your IPTV provider gave you. They go to the TV that showed you the code.
+<span class="fa">مشخصات Xtream Codes یا لینک پلی‌لیست M3U را وارد کنید؛ به تلویزیونی که کد را نشان داد فرستاده می‌شود.</span></p>
+<div class="tabs"><button type="button" id="tx" class="on">Xtream Codes</button><button type="button" id="tm">M3U link · لینک M3U</button></div>
+<form id="f" autocomplete="off">
+ <label>Name (optional) · نام</label><input name="name">
+ <div id="xt">
+ <label>Server, e.g. http://example.com:8080 · سرور</label><input name="server" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+ <label>Username · نام کاربری</label><input name="user" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+ <label>Password · رمز</label><input name="pass" type="password" required>
+ </div>
+ <div id="m3" class="hide">
+ <label>Playlist link (M3U / M3U8) · لینک پلی‌لیست</label><input name="m3u" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/playlist.m3u">
+ </div>
+ <button class="send" id="b">Add to TV · افزودن به تلویزیون</button>
+</form>
+<div id="msg"></div>
+<div class="lock">🔒 The details are locked on this phone with a key that only your TV has. The ZymoWeb server passes them on but cannot read them, and deletes them within 10 minutes.
+<span class="fa">مشخصات روی همین گوشی با کلیدی که فقط تلویزیون شما دارد قفل می‌شود؛ سرور ZymoWeb فقط آن را جابه‌جا می‌کند، نمی‌تواند بخواند و حداکثر بعد از ۱۰ دقیقه پاکش می‌کند.</span></div>
+</main>
+<script src="nacl-fast.min.js"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.hash.slice(1));
+  var code = (params.get('c') || '').toLowerCase();
+  var tvKey = params.get('k') || '';
+  var msg = document.getElementById('msg');
+  var btn = document.getElementById('b');
+  // Keep the code and key out of history once read.
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+
+  function show(cls, text) { msg.className = cls; msg.textContent = text; }
+  function b64(u8) { var s = ''; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+  function unb64url(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  var pk = null;
+  try { pk = unb64url(tvKey); } catch (e) {}
+  if (!/^[a-z2-9]{10,16}$/.test(code) || !pk || pk.length !== nacl.box.publicKeyLength) {
+    show('err', 'This link is not complete. Scan the code on the TV again. · لینک کامل نیست؛ کد روی تلویزیون را دوباره اسکن کنید.');
+    btn.disabled = true;
+    return;
+  }
+
+  function waitForTv(tries) {
+    if (tries > 60) { show('err', 'The TV did not answer. Is Zymo Player still open on the "From phone" screen? · تلویزیون جواب نداد.'); btn.disabled = false; return; }
+    setTimeout(function () {
+      fetch('/api/pair/' + code + '/result', { cache: 'no-store' }).then(function (r) {
+        if (r.status === 204) return waitForTv(tries + 1);
+        if (!r.ok) throw new Error('expired');
+        return r.json().then(function (j) {
+          if (j.ok) show('ok', 'Done! The account was added on the TV. · انجام شد! حساب روی تلویزیون اضافه شد.');
+          else { show('err', (j.error || 'The TV could not use this account.') + ' · تلویزیون نتوانست از این حساب استفاده کند.'); btn.disabled = false; }
+        });
+      }).catch(function () { show('err', 'The code expired. Open "From phone" on the TV again. · کد منقضی شد.'); btn.disabled = false; });
+    }, 2000);
+  }
+
+  var mode = 'xtream';
+  function setMode(m) {
+    mode = m;
+    document.getElementById('xt').className = m === 'xtream' ? '' : 'hide';
+    document.getElementById('m3').className = m === 'm3u' ? '' : 'hide';
+    document.getElementById('tx').className = m === 'xtream' ? 'on' : '';
+    document.getElementById('tm').className = m === 'm3u' ? 'on' : '';
+    ['server', 'user', 'pass'].forEach(function (n) { document.querySelector('[name=' + n + ']').required = m === 'xtream'; });
+    document.querySelector('[name=m3u]').required = m === 'm3u';
+  }
+  document.getElementById('tx').addEventListener('click', function () { setMode('xtream'); });
+  document.getElementById('tm').addEventListener('click', function () { setMode('m3u'); });
+
+  document.getElementById('f').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var f = new FormData(e.target);
+    var all = {};
+    f.forEach(function (v, k) { all[k] = String(v).trim(); });
+    var data = mode === 'm3u'
+      ? { type: 'm3u', name: all.name || '', m3u: all.m3u || '' }
+      : { type: 'xtream', name: all.name || '', server: all.server || '', user: all.user || '', pass: all.pass || '' };
+    var mine = nacl.box.keyPair();
+    var nonce = nacl.randomBytes(nacl.box.nonceLength);
+    var box = nacl.box(new TextEncoder().encode(JSON.stringify(data)), nonce, pk, mine.secretKey);
+    btn.disabled = true;
+    show('', 'Sending to the TV… · در حال ارسال…');
+    fetch('/api/pair/' + code, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pk: b64(mine.publicKey), nonce: b64(nonce), box: b64(box) })
+    }).then(function (r) {
+      if (r.status === 404) throw new Error('expired');
+      if (!r.ok) throw new Error('send');
+      show('', 'Sent. The TV is checking the account… · ارسال شد؛ تلویزیون در حال بررسی حساب است…');
+      waitForTv(0);
+    }).catch(function (err) {
+      show('err', err.message === 'expired'
+        ? 'The code expired. Open "From phone" on the TV again. · کد منقضی شد.'
+        : 'Could not send. Check the phone\'s internet. · ارسال نشد؛ اینترنت گوشی را بررسی کنید.');
+      btn.disabled = false;
+    });
+  });
+})();
+</script>
+</body>
+</html>
