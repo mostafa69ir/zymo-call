@@ -98,6 +98,8 @@ class WebRtcService {
       _localStream = await navigator.mediaDevices.getUserMedia(constraints);
       if (isVideoCall) {
         localRenderer.srcObject = _localStream;
+        _isFrontCamera = true;
+        await _findCameras();
       }
 
       if (!kIsWeb) {
@@ -325,13 +327,158 @@ class WebRtcService {
     return _isCameraOff;
   }
 
+  /// Cameras found after permission was given (labels are only filled in
+  /// then). Empty until a video call has started.
+  List<MediaDeviceInfo> _cameras = const [];
+  String? _cameraId;
+  bool _switching = false;
+
+  // ---- Zoom (back camera) ---------------------------------------------------
+  static const double maxZoom = 4.0;
+  double _zoom = 1.0;
+  bool _zoomFailed = false;
+  bool _zoomBusy = false;
+  double? _zoomNext;
+
+  /// Current zoom of the back camera (1.0 = no zoom).
+  double get zoom => _zoom;
+
+  /// Zoom is offered for the back camera only, while the camera is on.
+  bool get canZoom => !_isFrontCamera && !_isCameraOff && !_zoomFailed && _localStream != null;
+
+  /// Zooms the back camera. Calls that come in while one is running are
+  /// merged, so a pinch does not queue up dozens of camera commands.
+  Future<void> setZoom(double level) async {
+    if (!canZoom) return;
+    _zoomNext = level.clamp(1.0, maxZoom).toDouble();
+    _zoom = _zoomNext!; // the controls show the new value at once
+    if (_zoomBusy) return;
+    _zoomBusy = true;
+    try {
+      while (_zoomNext != null) {
+        final z = _zoomNext!;
+        _zoomNext = null;
+        final track = _localStream?.getVideoTracks().firstOrNull;
+        if (track == null) return;
+        if (kIsWeb) {
+          await track.applyConstraints({
+            'advanced': [
+              {'zoom': z},
+            ],
+          });
+        } else {
+          await Helper.setZoom(track, z);
+        }
+        _zoom = z;
+      }
+    } catch (_) {
+      // This camera or browser cannot zoom: hide the zoom controls.
+      _zoomFailed = true;
+      _zoomNext = null;
+    } finally {
+      _zoomBusy = false;
+    }
+  }
+
+  /// True when this device has more than one camera (front and back).
+  bool get canSwitchCamera => _cameras.length > 1;
+
+  Future<void> _findCameras() async {
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      _cameras = devices.where((d) => d.kind == 'videoinput').toList();
+      final track = _localStream?.getVideoTracks().firstOrNull;
+      final id = track?.getSettings()['deviceId'];
+      // Some devices don't report which camera is open: then it is the first
+      // one facing the way we asked for (front at the start of a call).
+      _cameraId = id is String && id.isNotEmpty
+          ? id
+          : _cameras
+              .firstWhere((c) => _looksFront(c) == _isFrontCamera, orElse: () => _cameras.first)
+              .deviceId;
+    } catch (_) {
+      _cameras = const [];
+    }
+  }
+
+  static bool _looksFront(MediaDeviceInfo d) {
+    final l = d.label.toLowerCase();
+    if (l.contains('back') || l.contains('rear') || l.contains('environment')) return false;
+    return true;
+  }
+
+  /// Switches between the front and back camera by opening the other camera
+  /// and handing its video to the call, so the other side sees it too.
+  /// Returns true when the front camera is now in use.
   Future<bool> switchCamera() async {
-    if (kIsWeb) return _isFrontCamera;
-    final videoTracks = _localStream?.getVideoTracks() ?? [];
-    if (videoTracks.isEmpty) return _isFrontCamera;
-    await Helper.switchCamera(videoTracks.first);
-    _isFrontCamera = !_isFrontCamera;
+    final stream = _localStream;
+    final old = stream?.getVideoTracks().firstOrNull;
+    if (stream == null || old == null || _switching) return _isFrontCamera;
+    if (_cameras.length < 2) await _findCameras();
+    if (_cameras.length < 2) return _isFrontCamera;
+
+    // The next camera that faces the other way; otherwise simply the next one.
+    final i = _cameras.indexWhere((c) => c.deviceId == _cameraId);
+    final others = [
+      for (var k = 1; k < _cameras.length; k++) _cameras[(i < 0 ? 0 : i + k) % _cameras.length],
+    ];
+    final next = others.firstWhere((c) => _looksFront(c) != _isFrontCamera, orElse: () => others.first);
+
+    _switching = true;
+    try {
+      final video = Map<String, dynamic>.from(WebRtcConfig.mediaConstraints['video'] as Map)
+        // The camera by its id; the direction too, for devices that only
+        // understand that.
+        ..['facingMode'] = _looksFront(next) ? 'user' : 'environment'
+        ..['deviceId'] = next.deviceId
+        ..['optional'] = [
+          {'sourceId': next.deviceId},
+        ];
+      // Browsers only allow zoom when it was asked for when the camera opened.
+      if (kIsWeb && !_looksFront(next)) video['zoom'] = true;
+      // Phones can usually keep only one camera open, so close the old one first.
+      if (!kIsWeb) await old.stop();
+      MediaStream fresh;
+      try {
+        fresh = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': video});
+      } catch (_) {
+        if (!kIsWeb) {
+          // Could not open the other camera: bring the old one back.
+          final back = Map<String, dynamic>.from(video)
+            ..['facingMode'] = _isFrontCamera ? 'user' : 'environment'
+            ..['deviceId'] = _cameraId
+            ..['optional'] = [
+              {'sourceId': _cameraId},
+            ];
+          fresh = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': back});
+          await _useVideoTrack(stream, old, fresh.getVideoTracks().first);
+        }
+        return _isFrontCamera;
+      }
+      await _useVideoTrack(stream, old, fresh.getVideoTracks().first);
+      if (kIsWeb) await old.stop();
+      _cameraId = next.deviceId;
+      _isFrontCamera = _looksFront(next);
+      // A newly opened camera starts without zoom.
+      _zoom = 1.0;
+      _zoomFailed = false;
+    } finally {
+      _switching = false;
+    }
     return _isFrontCamera;
+  }
+
+  Future<void> _useVideoTrack(MediaStream stream, MediaStreamTrack old, MediaStreamTrack track) async {
+    track.enabled = !_isCameraOff;
+    final pc = _peerConnection;
+    if (pc != null) {
+      for (final sender in await pc.getSenders()) {
+        if (sender.track?.kind == 'video') await sender.replaceTrack(track);
+      }
+    }
+    await stream.removeTrack(old);
+    await stream.addTrack(track);
+    localRenderer.srcObject = stream;
   }
 
   Future<bool> toggleSpeakerphone() async {
