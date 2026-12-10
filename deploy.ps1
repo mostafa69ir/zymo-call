@@ -18,7 +18,10 @@ try {
 
 Write-Host "==> 2/4 Syncing build/web -> server/public..." -ForegroundColor Cyan
 if (Test-Path $ServerPublicDir) {
-    Get-ChildItem -Path $ServerPublicDir -Force | Where-Object { $_.Name -ne ".gitkeep" } | Remove-Item -Recurse -Force
+    # Keep files that are not part of the Flutter build: the /tv/ pairing page
+    # for Zymo Player and the old push worker zip.
+    $Keep = @(".gitkeep", "tv", "zymo_push_sw.zip")
+    Get-ChildItem -Path $ServerPublicDir -Force | Where-Object { $Keep -notcontains $_.Name } | Remove-Item -Recurse -Force
 } else {
     New-Item -ItemType Directory -Path $ServerPublicDir | Out-Null
 }
