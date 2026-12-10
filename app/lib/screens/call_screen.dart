@@ -72,6 +72,96 @@ class _CallScreenState extends State<CallScreen> {
   // Draggable local/remote PiP position & swap state (video calls only)
   Offset? _pipOffset;
   bool _isLocalMainView = false;
+  // Pinch-to-zoom on your own picture (back camera).
+  double _pinchStartZoom = 1.0;
+
+  /// Your own camera picture. Mirrored only for the front camera, like a
+  /// mirror; the key makes it redraw when the camera or its place changes,
+  /// so the picture never stays flipped the wrong way.
+  Widget _localVideo({required bool big}) => RTCVideoView(
+        _webrtc.localRenderer,
+        key: ValueKey('local-$big-${_webrtc.isFrontCamera}'),
+        mirror: _webrtc.isFrontCamera,
+        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+      );
+
+  Future<void> _switchCamera() async {
+    await _webrtc.switchCamera();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _zoomTo(double z) async {
+    setState(() {}); // show the new value at once
+    await _webrtc.setZoom(z);
+    if (mounted) setState(() {});
+  }
+
+  /// Controls on your own picture when it is the big one: switch camera and,
+  /// for the back camera, zoom.
+  Widget _localViewTools(EdgeInsets padding) {
+    final zoom = _webrtc.zoom;
+    return Positioned(
+      right: 12,
+      top: padding.top + 84,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_webrtc.canSwitchCamera)
+            _RoundTool(
+              icon: Icons.cameraswitch_rounded,
+              tooltip: _webrtc.isFrontCamera ? 'Back camera' : 'Front camera',
+              onPressed: _switchCamera,
+            ),
+          if (_webrtc.canZoom) ...[
+            const SizedBox(height: 14),
+            _RoundTool(
+              icon: Icons.add_rounded,
+              tooltip: 'Zoom in',
+              onPressed: () => _zoomTo(zoom + 0.5),
+            ),
+            SizedBox(
+              height: 170,
+              child: RotatedBox(
+                quarterTurns: 3,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    activeTrackColor: Colors.white,
+                    inactiveTrackColor: Colors.white24,
+                    thumbColor: Colors.white,
+                    overlayColor: Colors.white24,
+                  ),
+                  child: Slider(
+                    min: 1,
+                    max: WebRtcService.maxZoom,
+                    value: zoom.clamp(1.0, WebRtcService.maxZoom).toDouble(),
+                    onChanged: _zoomTo,
+                  ),
+                ),
+              ),
+            ),
+            _RoundTool(
+              icon: Icons.remove_rounded,
+              tooltip: 'Zoom out',
+              onPressed: () => _zoomTo(zoom - 0.5),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '${zoom.toStringAsFixed(1)}×',
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
   static const double _pipWidth = 128;
   static const double _pipHeight = 180;
 
@@ -570,11 +660,7 @@ class _CallScreenState extends State<CallScreen> {
                 if (widget.isVideoCall && _isLocalMainView)
                   (_webrtc.isCameraOff
                       ? _buildCameraOffMainView()
-                      : RTCVideoView(
-                          _webrtc.localRenderer,
-                          mirror: _webrtc.isFrontCamera,
-                          objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                        ))
+                      : _localVideo(big: true))
                 else if (widget.isVideoCall && hasRemote)
                   RTCVideoView(
                     _webrtc.remoteRenderer,
@@ -595,8 +681,18 @@ class _CallScreenState extends State<CallScreen> {
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
                       onTap: _toggleControls,
+                      // Pinch on your own big picture zooms the back camera.
+                      onScaleStart: (_) => _pinchStartZoom = _webrtc.zoom,
+                      onScaleUpdate: (d) {
+                        if (!_isLocalMainView || !_webrtc.canZoom || d.pointerCount < 2) return;
+                        _zoomTo(_pinchStartZoom * d.scale);
+                      },
                     ),
                   ),
+
+                // Switch camera and zoom on your own picture when it is big.
+                if (widget.isVideoCall && _isLocalMainView && !_webrtc.isCameraOff)
+                  _localViewTools(padding),
 
                 // 2. Top status & Peer/Room pill bar
                 Positioned(
@@ -764,12 +860,7 @@ class _CallScreenState extends State<CallScreen> {
                                 ),
                               )
                             else
-                              RTCVideoView(
-                                _webrtc.localRenderer,
-                                mirror: _webrtc.isFrontCamera,
-                                objectFit:
-                                    RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                              ),
+                              _localVideo(big: false),
                             Positioned(
                               right: 6,
                               bottom: 6,
@@ -855,10 +946,7 @@ class _CallScreenState extends State<CallScreen> {
                               icon: Icons.cameraswitch_rounded,
                               tooltip: 'Switch camera',
                               active: true,
-                              onPressed: () async {
-                                await _webrtc.switchCamera();
-                                if (mounted) setState(() {});
-                              },
+                              onPressed: _switchCamera,
                             ),
                           if (!kIsWeb)
                             _ControlButton(
@@ -1057,6 +1145,35 @@ class _ControlButton extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+
+/// Small round button on top of the video (switch camera, zoom).
+class _RoundTool extends StatelessWidget {
+  const _RoundTool({required this.icon, required this.tooltip, required this.onPressed});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.5),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onPressed,
+          child: Padding(
+            padding: const EdgeInsets.all(11),
+            child: Icon(icon, color: Colors.white, size: 24),
+          ),
+        ),
       ),
     );
   }

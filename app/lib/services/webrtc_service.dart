@@ -333,6 +333,53 @@ class WebRtcService {
   String? _cameraId;
   bool _switching = false;
 
+  // ---- Zoom (back camera) ---------------------------------------------------
+  static const double maxZoom = 4.0;
+  double _zoom = 1.0;
+  bool _zoomFailed = false;
+  bool _zoomBusy = false;
+  double? _zoomNext;
+
+  /// Current zoom of the back camera (1.0 = no zoom).
+  double get zoom => _zoom;
+
+  /// Zoom is offered for the back camera only, while the camera is on.
+  bool get canZoom => !_isFrontCamera && !_isCameraOff && !_zoomFailed && _localStream != null;
+
+  /// Zooms the back camera. Calls that come in while one is running are
+  /// merged, so a pinch does not queue up dozens of camera commands.
+  Future<void> setZoom(double level) async {
+    if (!canZoom) return;
+    _zoomNext = level.clamp(1.0, maxZoom).toDouble();
+    _zoom = _zoomNext!; // the controls show the new value at once
+    if (_zoomBusy) return;
+    _zoomBusy = true;
+    try {
+      while (_zoomNext != null) {
+        final z = _zoomNext!;
+        _zoomNext = null;
+        final track = _localStream?.getVideoTracks().firstOrNull;
+        if (track == null) return;
+        if (kIsWeb) {
+          await track.applyConstraints({
+            'advanced': [
+              {'zoom': z},
+            ],
+          });
+        } else {
+          await Helper.setZoom(track, z);
+        }
+        _zoom = z;
+      }
+    } catch (_) {
+      // This camera or browser cannot zoom: hide the zoom controls.
+      _zoomFailed = true;
+      _zoomNext = null;
+    } finally {
+      _zoomBusy = false;
+    }
+  }
+
   /// True when this device has more than one camera (front and back).
   bool get canSwitchCamera => _cameras.length > 1;
 
@@ -387,6 +434,8 @@ class WebRtcService {
         ..['optional'] = [
           {'sourceId': next.deviceId},
         ];
+      // Browsers only allow zoom when it was asked for when the camera opened.
+      if (kIsWeb && !_looksFront(next)) video['zoom'] = true;
       // Phones can usually keep only one camera open, so close the old one first.
       if (!kIsWeb) await old.stop();
       MediaStream fresh;
@@ -410,6 +459,9 @@ class WebRtcService {
       if (kIsWeb) await old.stop();
       _cameraId = next.deviceId;
       _isFrontCamera = _looksFront(next);
+      // A newly opened camera starts without zoom.
+      _zoom = 1.0;
+      _zoomFailed = false;
     } finally {
       _switching = false;
     }

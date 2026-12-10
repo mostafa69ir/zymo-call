@@ -1,7 +1,7 @@
 name: zymo_call
 description: Cross-platform P2P 1-on-1 WebRTC video calling app with Personal IDs & background push wake-up (call.zymoweb.com).
 publish_to: 'none'
-version: 2.8.0+17
+version: 2.8.1+18
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
