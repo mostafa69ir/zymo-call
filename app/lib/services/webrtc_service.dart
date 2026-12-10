@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -157,6 +159,7 @@ class WebRtcService {
           onConnectionStateChanged?.call(CallConnectionState.connecting);
         case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
           onConnectionStateChanged?.call(CallConnectionState.connected);
+          _scheduleMicChecks();
         case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
           onConnectionStateChanged?.call(CallConnectionState.reconnecting);
         case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
@@ -184,6 +187,95 @@ class WebRtcService {
         onIceRestartNeeded?.call();
       }
     };
+  }
+
+  // ---- Microphone check ------------------------------------------------------
+  // Seen on iPhone web: at the first connection the other side heard nothing
+  // from us, and calling again fixed it. The browser had given us a
+  // microphone track that stays silent ("muted" by the system) or sends
+  // nothing. A few seconds after connecting we check, and if so we open the
+  // microphone again and hand the new track to the call.
+  Timer? _micTimer;
+  int _micChecks = 0;
+  int _micFixes = 0;
+  num? _lastAudioPackets;
+
+  void _scheduleMicChecks() {
+    _micTimer?.cancel();
+    _micChecks = 0;
+    _lastAudioPackets = null;
+    _micTimer = Timer.periodic(const Duration(seconds: 2), (_) => _checkMicrophone());
+  }
+
+  Future<void> _checkMicrophone() async {
+    if (_isDisposed || _peerConnection == null || ++_micChecks > 6) {
+      _micTimer?.cancel();
+      return;
+    }
+    final track = _localStream?.getAudioTracks().firstOrNull;
+    var broken = track == null;
+    // On the web `muted` means the system is not giving us any sound (the
+    // user's own mute button only sets `enabled`).
+    if (!broken && kIsWeb && track.muted == true) broken = true;
+    if (!broken && !_isMicMuted) {
+      final sent = await _audioPacketsSent();
+      // Connected for a while but not one audio packet went out.
+      if (sent != null) {
+        if (_micChecks >= 2 && sent == 0) broken = true;
+        if (_lastAudioPackets != null && sent == _lastAudioPackets && _micChecks >= 3) broken = true;
+        _lastAudioPackets = sent;
+      }
+    }
+    if (broken && _micFixes < 2) {
+      _micFixes++;
+      debugPrint('[WebRTC] microphone sends nothing: opening it again');
+      await refreshMicrophone();
+      _lastAudioPackets = null;
+    }
+  }
+
+  Future<num?> _audioPacketsSent() async {
+    try {
+      final senders = await _peerConnection!.getSenders();
+      final audio = senders.where((s) => s.track?.kind == 'audio').firstOrNull;
+      if (audio == null) return null;
+      final reports = await audio.getStats();
+      for (final r in reports) {
+        if (r.type == 'outbound-rtp') {
+          final v = r.values['packetsSent'];
+          if (v is num) return v;
+          if (v is String) return num.tryParse(v);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Opens the microphone again and puts the new track in the call.
+  Future<void> refreshMicrophone() async {
+    final stream = _localStream;
+    if (stream == null || _isDisposed) return;
+    try {
+      final fresh = await navigator.mediaDevices.getUserMedia({
+        'audio': WebRtcConfig.mediaConstraints['audio'],
+        'video': false,
+      });
+      final track = fresh.getAudioTracks().first;
+      track.enabled = !_isMicMuted;
+      final pc = _peerConnection;
+      if (pc != null) {
+        for (final sender in await pc.getSenders()) {
+          if (sender.track?.kind == 'audio') await sender.replaceTrack(track);
+        }
+      }
+      for (final old in stream.getAudioTracks()) {
+        await stream.removeTrack(old);
+        await old.stop();
+      }
+      await stream.addTrack(track);
+    } catch (e) {
+      debugPrint('[WebRTC] could not reopen the microphone: $e');
+    }
   }
 
   Future<void> _attachOrphanRemoteTrack(MediaStreamTrack track) async {
@@ -491,6 +583,7 @@ class WebRtcService {
   Future<void> dispose() async {
     if (_isDisposed) return;
     _isDisposed = true;
+    _micTimer?.cancel();
 
     await resetPeerConnection();
 

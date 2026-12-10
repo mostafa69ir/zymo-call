@@ -12,7 +12,8 @@
     if (!audioCtx) {
       audioCtx = new AudioContextClass();
     }
-    if (audioCtx.state === 'suspended') {
+    // Always ask to resume: a suspend() from stop() may still be pending.
+    if (audioCtx.state !== 'closed') {
       audioCtx.resume().catch(function () {});
     }
     return audioCtx;
@@ -68,7 +69,7 @@
     }
   }
 
-  function stop() {
+  function halt() {
     isPlaying = false;
     if (loopTimer !== null) {
       clearInterval(loopTimer);
@@ -77,9 +78,24 @@
     clearActiveNodes();
   }
 
+  function stop() {
+    isPlaying = false;
+    if (loopTimer !== null) {
+      clearInterval(loopTimer);
+      loopTimer = null;
+    }
+    clearActiveNodes();
+    // Let go of the speaker between rings. On iPhone a sound context that
+    // stays open while the call opens the microphone can leave the
+    // microphone silent; it is started again by the next ring.
+    if (audioCtx && audioCtx.state === 'running') {
+      audioCtx.suspend().catch(function () {});
+    }
+  }
+
   // Standard outgoing ringback tone (440Hz + 480Hz, 1.4s on / 2.2s off)
   function startOutgoing() {
-    stop();
+    halt();
     isPlaying = true;
     var playPattern = function () {
       if (!isPlaying) return;
@@ -91,7 +107,7 @@
 
   // Modern melodic incoming call ringtone (double chime burst every 2.2s)
   function startIncoming() {
-    stop();
+    halt();
     isPlaying = true;
     var playPattern = function () {
       if (!isPlaying) return;
