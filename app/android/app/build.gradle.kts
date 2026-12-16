@@ -73,6 +73,22 @@ android {
     }
 }
 
+// Release APKs ship 64-bit ARM only (about 58 MB smaller). The Flutter plugin
+// sets its own ABI list, which overrides ndk.abiFilters, so the other ABI
+// folders are dropped here at packaging time, after Flutter has configured the
+// build. This also keeps the APK whole when it is built with
+// --target-platform android-arm64: flutter_webrtc ships WebRTC for every ABI,
+// so an x86_64 or 32-bit ARM folder would otherwise hold WebRTC without
+// libflutter.so and crash at launch. Debug builds keep every ABI so the x86_64
+// emulator still works.
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll(
+            listOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")
+        )
+    }
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
