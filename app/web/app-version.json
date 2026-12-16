@@ -1,9 +1,9 @@
 {
   "android": {
-    "build": 16,
-    "version": "2.7.3",
-    "url": "https://zymoweb.com/downloads/ZymoCall-v2.7.3.apk",
-    "notes": "Works in Iran without a VPN: the app switches to another server address when the main one is blocked."
+    "build": 19,
+    "version": "2.8.2",
+    "url": "https://zymoweb.com/downloads/ZymoCall-v2.8.2.apk",
+    "notes": "Back camera switch and zoom, microphone fix, smaller download. Before installing: write down your ID and recovery code, then uninstall the old app."
   },
   "ios": {
     "build": 0,
