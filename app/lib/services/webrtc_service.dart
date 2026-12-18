@@ -517,6 +517,31 @@ class WebRtcService {
     final next = others.firstWhere((c) => _looksFront(c) != _isFrontCamera, orElse: () => others.first);
 
     _switching = true;
+    if (!kIsWeb) {
+      // Android/iOS: let the camera capturer flip itself. The track, the
+      // stream, the renderer and the call's sender all stay the same, so the
+      // picture does not freeze. Closing the camera and opening the other one
+      // with getUserMedia (the browser way below) left a frozen frame on
+      // Android and could hang the call screen (2.8.2).
+      try {
+        _isFrontCamera = await Helper.switchCamera(old)
+            .timeout(const Duration(seconds: 5), onTimeout: () => !_isFrontCamera);
+        final id = old.getSettings()['deviceId'];
+        _cameraId = id is String && id.isNotEmpty
+            ? id
+            : _cameras
+                .firstWhere((c) => _looksFront(c) == _isFrontCamera, orElse: () => next)
+                .deviceId;
+        // A newly opened camera starts without zoom.
+        _zoom = 1.0;
+        _zoomFailed = false;
+      } catch (_) {
+        // The camera could not switch: keep the one that is open.
+      } finally {
+        _switching = false;
+      }
+      return _isFrontCamera;
+    }
     try {
       final video = Map<String, dynamic>.from(WebRtcConfig.mediaConstraints['video'] as Map)
         // The camera by its id; the direction too, for devices that only
