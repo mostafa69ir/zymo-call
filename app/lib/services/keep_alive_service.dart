@@ -30,6 +30,25 @@ class KeepAliveService {
     } catch (_) {}
   }
 
+  /// While a call is in progress: an ongoing "Call in progress" notification
+  /// (`CallService.kt`) that lets the microphone and camera keep working
+  /// when the user switches to another app.
+  static Future<void> startCall({required bool isVideo}) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod<void>('startCallService', isVideo);
+    } catch (e) {
+      debugPrint('[CallService] Could not start: $e');
+    }
+  }
+
+  static Future<void> stopCall() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod<void>('stopCallService');
+    } catch (_) {}
+  }
+
   /// True once: the phone limits Zymo Call in the background and we have not
   /// asked the user about it yet.
   static Future<bool> shouldAskBatteryExemption() async {

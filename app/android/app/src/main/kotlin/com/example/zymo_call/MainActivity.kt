@@ -1,7 +1,17 @@
 package com.example.zymo_call
 
+import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
@@ -18,6 +28,9 @@ import kotlin.math.sin
 class MainActivity : FlutterActivity() {
     private val ringtoneChannel = "com.example.zymo_call/ringtone"
     private var audioTrack: AudioTrack? = null
+    private var ringtone: Ringtone? = null
+    private var vibrator: Vibrator? = null
+    private val ringHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -30,7 +43,9 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "startIncoming" -> {
-                        startLoopingTone(buildIncomingRingtonePcm())
+                        // The phone's own ringtone; the built-in chime only if
+                        // the phone has none or it cannot be played.
+                        if (!startSystemRingtone()) startLoopingTone(buildIncomingRingtonePcm())
                         result.success(null)
                     }
                     "stop" -> {
@@ -39,6 +54,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "startKeepAlive" -> {
                         KeepAliveService.start(applicationContext)
+                        result.success(null)
+                    }
+                    "startCallService" -> {
+                        CallService.start(applicationContext, (call.arguments as? Boolean) ?: false)
+                        result.success(null)
+                    }
+                    "stopCallService" -> {
+                        CallService.stop(applicationContext)
                         result.success(null)
                     }
                     "stopKeepAlive" -> {
@@ -78,6 +101,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         stopTone()
+        CallService.stop(applicationContext)
         super.onDestroy()
     }
 
@@ -112,7 +136,88 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * Plays the ringtone the user picked in the phone's settings, on the ring
+     * stream, so it follows the ringer volume and is silent in silent mode.
+     * Vibrates too unless the phone is on silent. Returns false if there is no
+     * ringtone to play.
+     */
+    private fun startSystemRingtone(): Boolean {
+        stopTone()
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val mode = audio.ringerMode
+        if (mode != AudioManager.RINGER_MODE_SILENT) startVibration()
+        if (mode != AudioManager.RINGER_MODE_NORMAL) return true // vibrate or silent: no sound
+        return try {
+            val uri = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: return false
+            val r = RingtoneManager.getRingtone(this, uri) ?: return false
+            r.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) r.isLooping = true
+            r.play()
+            ringtone = r
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) keepRinging()
+            true
+        } catch (_: Exception) {
+            ringtone = null
+            false
+        }
+    }
+
+    // Before Android 9 a Ringtone cannot loop by itself: start it again when it ends.
+    private fun keepRinging() {
+        ringHandler.postDelayed({
+            val r = ringtone ?: return@postDelayed
+            try {
+                if (!r.isPlaying) r.play()
+            } catch (_: Exception) {
+            }
+            keepRinging()
+        }, 1000)
+    }
+
+    private fun startVibration() {
+        try {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (!v.hasVibrator()) return
+            val pattern = longArrayOf(0, 800, 1000)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(pattern, 0)
+            }
+            vibrator = v
+        } catch (_: Exception) {
+            vibrator = null
+        }
+    }
+
     private fun stopTone() {
+        ringHandler.removeCallbacksAndMessages(null)
+        ringtone?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+        }
+        ringtone = null
+        vibrator?.let {
+            try {
+                it.cancel()
+            } catch (_: Exception) {
+            }
+        }
+        vibrator = null
         val track = audioTrack ?: return
         audioTrack = null
         try {

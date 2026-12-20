@@ -270,7 +270,8 @@ class PushCallKitService {
       android: const AndroidParams(
         isCustomNotification: true,
         isShowLogo: false,
-        ringtonePath: 'zymo_ringtone',
+        // The phone's own ringtone (the one picked in its sound settings).
+        ringtonePath: 'system_ringtone_default',
         backgroundColor: '#0B141A',
         actionColor: '#00A884',
         textColor: '#FFFFFF',
