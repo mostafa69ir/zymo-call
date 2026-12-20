@@ -13,6 +13,7 @@ import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/e2ee_service.dart';
 import '../services/keep_alive_service.dart';
+import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/recovery_service.dart';
@@ -1751,8 +1752,83 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           },
         ),
+        ListTile(
+          leading: const Icon(Icons.logout_rounded, color: Colors.redAccent),
+          title: const Text('Log out', style: TextStyle(color: Colors.redAccent)),
+          subtitle: Text(
+            'Use another ID on this device',
+            style: TextStyle(color: secondaryColor),
+          ),
+          onTap: _loggingOut ? null : _confirmLogout,
+        ),
       ],
     );
+  }
+
+  bool _loggingOut = false;
+
+  /// Log out so another ID can be used here. Without a recovery code the ID
+  /// could never be used again, so one is made first if there is none.
+  Future<void> _confirmLogout() async {
+    if (_recoveryCode == null) {
+      final create = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Create a recovery code first'),
+          content: Text(
+            'Without a recovery code you can never use ID ${widget.personalId} again '
+            'after logging out. Create one and write it down.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Create recovery code'),
+            ),
+          ],
+        ),
+      );
+      if (create != true || !mounted) return;
+      await _createBackup();
+      if (!mounted || _recoveryCode == null) return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Log out of ID ${widget.personalId}?'),
+        content: const Text(
+          'Chats, contacts and call history on this device will be deleted, '
+          'and calls to this ID will no longer ring here.\n\n'
+          'To use this ID again later, choose "restore with recovery code" '
+          'and enter your ID and recovery code.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop(false);
+              await _openRecoverySettings();
+            },
+            child: const Text('Show recovery code'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Log out'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _loggingOut = true);
+    await LogoutService.logout();
   }
 
   Widget _buildDesktopPlaceholder(bool isDark) {

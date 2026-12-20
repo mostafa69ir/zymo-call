@@ -346,6 +346,23 @@ class SignalingService {
     return completer.future.timeout(timeout, onTimeout: () => null);
   }
 
+  /// Tells the server this device leaves its Personal ID (it drops this
+  /// device's push tokens for the ID), then closes the connection.
+  Future<void> logout() async {
+    try {
+      if (_socket != null) {
+        await _request('logout', {}, timeout: const Duration(seconds: 4));
+      }
+    } catch (_) {}
+    _registeredPersonalId = null;
+    final socket = _socket;
+    _socket = null;
+    try {
+      socket?.disconnect();
+      socket?.dispose();
+    } catch (_) {}
+  }
+
   /// Saves this account's encrypted recovery backup on the server.
   /// Returns null on success, otherwise an error code.
   Future<String?> setRecovery({
