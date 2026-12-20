@@ -60,6 +60,23 @@ class MainActivity : FlutterActivity() {
                         CallService.start(applicationContext, (call.arguments as? Boolean) ?: false)
                         result.success(null)
                     }
+                    "restartApp" -> {
+                        // Fresh start after logging out: a new task with the
+                        // launcher activity, then end this process so no state
+                        // of the old account is left in memory.
+                        stopTone()
+                        CallService.stop(applicationContext)
+                        KeepAliveService.stop(applicationContext)
+                        val launch = packageManager.getLaunchIntentForPackage(packageName)
+                        if (launch != null) {
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            startActivity(launch)
+                        }
+                        result.success(null)
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            android.os.Process.killProcess(android.os.Process.myPid())
+                        }, 300)
+                    }
                     "stopCallService" -> {
                         CallService.stop(applicationContext)
                         result.success(null)

@@ -1402,6 +1402,25 @@ io.on('connection', (socket) => {
     });
   });
 
+  // The device leaves its Personal ID ("Log out" in the app): forget this
+  // device's push tokens so calls to the ID stop ringing here. The ID, its
+  // owner device and its recovery backup stay, so it can be restored later.
+  socket.on('logout', (_payload, ack) => {
+    const personalId = socket.data.personalId;
+    const profile = personalId ? users.get(personalId) : null;
+    if (profile && profile.socketId === socket.id) {
+      profile.socketId = null;
+      profile.fcmToken = null;
+      profile.apnsVoipToken = null;
+      profile.webPushSubscription = null;
+      profile.updatedAt = Date.now();
+      schedulePersistUsers();
+      console.log(`[Users] ID ${personalId} logged out on this device (push tokens cleared)`);
+    }
+    socket.data.personalId = null;
+    if (typeof ack === 'function') ack({ ok: true });
+  });
+
   socket.on('leave-room', () => {
     removeSocketFromCurrentRoom(socket);
   });
