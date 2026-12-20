@@ -11,6 +11,7 @@ import '../config/webrtc_config.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
+import '../services/keep_alive_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/secure_messaging.dart';
@@ -187,6 +188,8 @@ class _CallScreenState extends State<CallScreen> {
     try {
       await _webrtc.initialize();
       await _webrtc.openLocalMedia(isVideoCall: widget.isVideoCall);
+      // Keeps the call going when the user switches to another app.
+      await KeepAliveService.startCall(isVideo: widget.isVideoCall);
 
       if (!mounted) return;
       setState(() {});
@@ -563,6 +566,7 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _cleanupResources() async {
     if (_isCleaningUp) return;
     _isCleaningUp = true;
+    KeepAliveService.stopCall();
     _disconnectCloseTimer?.cancel();
     _durationTimer?.cancel();
     _hideControlsTimer?.cancel();

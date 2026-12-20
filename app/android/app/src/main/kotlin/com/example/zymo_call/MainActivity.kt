@@ -56,6 +56,14 @@ class MainActivity : FlutterActivity() {
                         KeepAliveService.start(applicationContext)
                         result.success(null)
                     }
+                    "startCallService" -> {
+                        CallService.start(applicationContext, (call.arguments as? Boolean) ?: false)
+                        result.success(null)
+                    }
+                    "stopCallService" -> {
+                        CallService.stop(applicationContext)
+                        result.success(null)
+                    }
                     "stopKeepAlive" -> {
                         KeepAliveService.stop(applicationContext)
                         result.success(null)
@@ -93,6 +101,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         stopTone()
+        CallService.stop(applicationContext)
         super.onDestroy()
     }
 
