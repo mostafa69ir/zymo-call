@@ -16,6 +16,23 @@ try {
     Pop-Location
 }
 
+# Never publish a half-built web app: on 2026-12-20 build/web was missing
+# index.html and main.dart.js, the sync wiped server/public and the site went
+# white. Stop here unless every file the app needs is present.
+$Required = @("index.html", "main.dart.js", "flutter_bootstrap.js", "flutter.js", "manifest.json",
+    "app-version.json", "web_push.js", "zymo_push_sw.js", "ringtone.js", "update.js", "assets\FontManifest.json")
+$Missing = $Required | Where-Object { -not (Test-Path (Join-Path $WebBuildDir $_)) }
+if ($Missing) {
+    Write-Host "Stopped: build/web is incomplete, nothing was published. Missing: $($Missing -join ', ')" -ForegroundColor Red
+    Write-Host "Try: cd app; flutter clean; flutter pub get; then run .\deploy.ps1 again." -ForegroundColor Yellow
+    exit 1
+}
+$MainJs = Get-Item (Join-Path $WebBuildDir "main.dart.js")
+if ($MainJs.Length -lt 1MB) {
+    Write-Host "Stopped: main.dart.js is only $($MainJs.Length) bytes, nothing was published." -ForegroundColor Red
+    exit 1
+}
+
 Write-Host "==> 2/4 Syncing build/web -> server/public..." -ForegroundColor Cyan
 if (Test-Path $ServerPublicDir) {
     # Keep files that are not part of the Flutter build: the /tv/ pairing page
@@ -26,6 +43,12 @@ if (Test-Path $ServerPublicDir) {
     New-Item -ItemType Directory -Path $ServerPublicDir | Out-Null
 }
 Copy-Item -Path (Join-Path $WebBuildDir "*") -Destination $ServerPublicDir -Recurse -Force
+$NotCopied = $Required | Where-Object { -not (Test-Path (Join-Path $ServerPublicDir $_)) }
+if ($NotCopied) {
+    Write-Host "Stopped: copy to server/public failed for: $($NotCopied -join ', '). Nothing was committed." -ForegroundColor Red
+    Write-Host "Undo with: git checkout -- server/public; git clean -fd server/public" -ForegroundColor Yellow
+    exit 1
+}
 
 Write-Host "==> 3/4 Committing & pushing to GitHub..." -ForegroundColor Cyan
 Push-Location $RootDir
