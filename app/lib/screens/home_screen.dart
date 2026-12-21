@@ -80,6 +80,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String? _deviceId;
   bool _isRegistered = false;
+  String? _registerError;
 
   // Account recovery
   final RecoveryService _recovery = RecoveryService.instance;
@@ -253,9 +254,16 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted) setState(() => _isRegistered = false);
     };
 
+    _signaling.onRegisterError = (error) {
+      if (mounted) setState(() => _registerError = error);
+    };
+
     _signaling.onUserRegistered = (_) {
       if (!mounted) return;
-      setState(() => _isRegistered = true);
+      setState(() {
+        _isRegistered = true;
+        _registerError = null;
+      });
       _maybeRemindBackup();
       _startKeepAlive();
       if (widget.autoJoinFromNotification &&
@@ -1810,9 +1818,17 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      _isRegistered ? 'ID ${widget.personalId} • Online' : 'ID ${widget.personalId} • Connecting...',
+                    Flexible(
+                      child: Text(
+                      _isRegistered
+                          ? 'ID ${widget.personalId} • Online'
+                          : _registerError != null
+                              ? 'ID ${widget.personalId} • Not connected: $_registerError'
+                              : 'ID ${widget.personalId} • Connecting...',
                       style: TextStyle(color: secondaryColor),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     ),
                   ],
                 ),

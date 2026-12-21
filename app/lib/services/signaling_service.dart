@@ -42,6 +42,16 @@ class SignalingService {
   VoidCallback? onConnected;
   VoidCallback? onDisconnected;
   void Function(String personalId)? onUserRegistered;
+
+  /// The server refused to register my ID (e.g. ID_TAKEN, RATE_LIMITED).
+  void Function(String error)? onRegisterError;
+
+  /// True once the server confirmed my ID on the current connection.
+  bool get isRegisteredNow => _registerConfirmed;
+  bool _registerConfirmed = false;
+
+  /// Last reason the server gave for not registering my ID, if any.
+  String? lastRegisterError;
   SignalPayloadCallback? onIncomingCall;
   SignalPayloadCallback? onCallRinging;
   SignalPayloadCallback? onCallAccepted;
@@ -113,6 +123,7 @@ class SignalingService {
 
     _socket!.onDisconnect((reason) {
       debugPrint('[Signaling] Disconnected: $reason');
+      _registerConfirmed = false;
       onDisconnected?.call();
       // A server restart (deploy) can end the connection in a way the
       // library does not retry by itself ("io server disconnect").
@@ -130,6 +141,11 @@ class SignalingService {
       if (socket != null && !socket.connected) {
         debugPrint('[Signaling] Still disconnected: connecting again');
         socket.connect();
+      } else if (socket != null && !_registerConfirmed && _registeredPersonalId != null) {
+        // Connected but my ID was never confirmed (lost or refused register):
+        // ask again instead of staying on "Connecting..." forever.
+        debugPrint('[Signaling] Connected but not registered: registering again');
+        _emitRegisterUser();
       }
     });
 
@@ -165,8 +181,19 @@ class SignalingService {
     // --- Personal ID & Direct Call events ---
     _socket!.on('user-registered', (data) {
       if (data is Map && data['personalId'] != null) {
+        _registerConfirmed = true;
+        lastRegisterError = null;
         onUserRegistered?.call(data['personalId'].toString());
       }
+    });
+
+    _socket!.on('register-error', (data) {
+      final map = data is Map ? data : const {};
+      final error = '${map['message'] ?? map['error'] ?? 'UNKNOWN'}';
+      debugPrint('[Signaling] Register refused: $error');
+      _registerConfirmed = false;
+      lastRegisterError = error;
+      onRegisterError?.call(error);
     });
 
     _socket!.on('incoming-call', (data) {
