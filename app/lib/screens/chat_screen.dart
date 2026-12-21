@@ -1119,6 +1119,48 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  bool _sameDay(int a, int b) {
+    final x = DateTime.fromMillisecondsSinceEpoch(a);
+    final y = DateTime.fromMillisecondsSinceEpoch(b);
+    return x.year == y.year && x.month == y.month && x.day == y.day;
+  }
+
+  Widget _buildDayLabel(int timestampMs, bool isDark) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final now = DateTime.now();
+    final daysAgo = DateTime(now.year, now.month, now.day)
+        .difference(DateTime(dt.year, dt.month, dt.day))
+        .inDays;
+    const names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    final label = daysAgo <= 0
+        ? 'Today'
+        : daysAgo == 1
+            ? 'Yesterday'
+            : daysAgo < 7
+                ? names[dt.weekday - 1]
+                : '${dt.month}/${dt.day}/${dt.year}';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: isDark ? AppTheme.darkElevated : Colors.white,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTicks(ChatMessage msg, bool isDark, Color metaColor) {
     final status = msg.status;
     if (status == 'sent') {
@@ -1130,6 +1172,15 @@ class _ChatScreenState extends State<ChatScreen> {
     // 'delivered', or older messages saved before receipts existed.
     return Icon(Icons.done_all_rounded, size: 15, color: metaColor);
   }
+
+  bool _isCompact(ChatMessage msg) =>
+      !msg.deleted &&
+      !msg.hasAttachment &&
+      !msg.hasReply &&
+      !msg.forwarded &&
+      msg.text.isNotEmpty &&
+      !msg.text.contains('\n') &&
+      msg.text.length <= 40;
 
   Widget _buildMessage(ChatMessage msg, {required bool isDark}) {
     final isMe = msg.fromId == widget.myPersonalId;
@@ -1159,7 +1210,33 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
-      child: Column(
+      child: _isCompact(msg)
+          // Short text: the time sits on the same line, like WhatsApp.
+          ? Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.end,
+              spacing: 10,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 3),
+                  child: Text(msg.text, style: TextStyle(color: textColor, fontSize: 15, height: 1.35)),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 1),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_formatTime(msg.timestampMs), style: TextStyle(fontSize: 11, color: metaColor)),
+                      if (isMe) ...[
+                        const SizedBox(width: 4),
+                        _buildTicks(msg, isDark, metaColor),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            )
+          : Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (msg.forwarded && !msg.deleted)
@@ -1468,7 +1545,17 @@ class _ChatScreenState extends State<ChatScreen> {
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
-                      return _buildMessage(msg, isDark: isDark);
+                      final bubble = _buildMessage(msg, isDark: isDark);
+                      // A day label ("Today", "Yesterday", "Monday", a date)
+                      // before the first message of each day, like WhatsApp.
+                      final prev = index > 0 ? messages[index - 1] : null;
+                      if (prev != null && _sameDay(prev.timestampMs, msg.timestampMs)) {
+                        return bubble;
+                      }
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [_buildDayLabel(msg.timestampMs, isDark), bubble],
+                      );
                     },
                   ),
           ),

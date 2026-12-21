@@ -70,6 +70,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   int _navIndex = 0; // 0 = Chats, 1 = Calls, 2 = Contacts, 3 = Settings
   String _searchQuery = '';
+
+  /// Chat list filter chip: 'all', 'unread' or 'favorites'.
+  String _chatFilter = 'all';
   String? _selectedDesktopChatPeerId;
 
   String? _deviceId;
@@ -1137,11 +1140,20 @@ class _HomeScreenState extends State<HomeScreen> {
   String _formatShortTime(int timestampMs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
     final now = DateTime.now();
-    final sameDay = dt.year == now.year && dt.month == now.month && dt.day == now.day;
     final h = dt.hour.toString().padLeft(2, '0');
     final m = dt.minute.toString().padLeft(2, '0');
-    if (sameDay) return '$h:$m';
-    return '${dt.month}/${dt.day} $h:$m';
+    // Like WhatsApp: today → time, yesterday → "Yesterday", this week → the
+    // day's name, older → the date.
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(dt.year, dt.month, dt.day);
+    final daysAgo = today.difference(day).inDays;
+    if (daysAgo <= 0) return '$h:$m';
+    if (daysAgo == 1) return 'Yesterday';
+    if (daysAgo < 7) {
+      const names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+      return names[dt.weekday - 1];
+    }
+    return '${dt.month}/${dt.day}/${dt.year}';
   }
 
   // ===========================================================================
@@ -1237,7 +1249,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildChatsTab(bool isDark) {
-    final all = _chatStorage.getSummaries();
+    final everything = _chatStorage.getSummaries();
+    final all = switch (_chatFilter) {
+      'unread' => everything.where((c) => c.unreadCount > 0).toList(),
+      'favorites' => everything.where((c) => c.favorite).toList(),
+      _ => everything,
+    };
     final q = _searchQuery.trim().toLowerCase();
     final filtered = q.isEmpty
         ? all
@@ -1251,9 +1268,40 @@ class _HomeScreenState extends State<HomeScreen> {
     final secondaryColor =
         isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText;
 
+    Widget chip(String value, String label) {
+      final selected = _chatFilter == value;
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: ChoiceChip(
+          label: Text(label),
+          selected: selected,
+          showCheckmark: false,
+          shape: const StadiumBorder(),
+          selectedColor: AppTheme.brandAccent.withValues(alpha: 0.22),
+          labelStyle: TextStyle(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+            color: selected ? (isDark ? Colors.white : AppTheme.emeraldDark) : secondaryColor,
+          ),
+          onSelected: (_) => setState(() => _chatFilter = value),
+        ),
+      );
+    }
+
     return Column(
       children: [
         _buildSearchBar(isDark),
+        // Filter chips, like WhatsApp: All / Unread / Favourites.
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          child: Row(
+            children: [
+              chip('all', 'All'),
+              chip('unread', 'Unread'),
+              chip('favorites', 'Favorites'),
+            ],
+          ),
+        ),
         if (kIsWeb && widget.initialRoomId != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -1284,7 +1332,13 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         const SizedBox(height: 14),
                         Text(
-                          q.isEmpty ? 'No chats yet' : 'No matching chats',
+                          q.isNotEmpty
+                              ? 'No matching chats'
+                              : _chatFilter == 'unread'
+                                  ? 'No unread chats'
+                                  : _chatFilter == 'favorites'
+                                      ? 'No favorites yet'
+                                      : 'No chats yet',
                           style: const TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w600,
@@ -1292,7 +1346,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Tap the green button below or type a Personal ID in Search to start chatting.',
+                          _chatFilter == 'favorites'
+                              ? 'Long-press a chat and choose "Add to favorites".'
+                              : 'Tap the new chat button or type a Personal ID in Search to start chatting.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: secondaryColor, fontSize: 14),
                         ),
@@ -1312,6 +1368,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     return InkWell(
                       onTap: () => _openChat(conv.peerId),
+                      onLongPress: () => _showChatActions(conv),
+                      onSecondaryTap: () => _showChatActions(conv),
                       child: Container(
                         color: isSelected
                             ? (isDark
@@ -1372,13 +1430,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                   const SizedBox(height: 4),
                                   Row(
                                     children: [
-                                      if (fromMe) ...[
+                                      if (fromMe && !conv.lastMessage.startsWith('🚫')) ...[
                                         Icon(
-                                          Icons.done_all_rounded,
+                                          conv.lastStatus == 'sent'
+                                              ? Icons.done_rounded
+                                              : Icons.done_all_rounded,
                                           size: 16,
-                                          color: isDark
+                                          color: conv.lastStatus == 'read'
                                               ? const Color(0xFF53BDEB)
-                                              : AppTheme.emerald,
+                                              : secondaryColor,
                                         ),
                                         const SizedBox(width: 4),
                                       ],
@@ -1393,6 +1453,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                           ),
                                         ),
                                       ),
+                                      if (conv.pinned) ...[
+                                        const SizedBox(width: 6),
+                                        Icon(Icons.push_pin_outlined, size: 17, color: secondaryColor),
+                                      ],
                                       if (conv.unreadCount > 0) ...[
                                         const SizedBox(width: 8),
                                         Container(
@@ -1435,6 +1499,83 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ],
     );
+  }
+
+  /// Long-press (or right-click) a chat: pin, favourite, read state, delete.
+  Future<void> _showChatActions(ConversationSummary conv) async {
+    final name = _contacts.displayNameFor(conv.peerId);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            ),
+            ListTile(
+              leading: Icon(conv.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined),
+              title: Text(conv.pinned ? 'Unpin chat' : 'Pin chat'),
+              onTap: () => Navigator.of(sheetContext).pop('pin'),
+            ),
+            ListTile(
+              leading: Icon(conv.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded),
+              title: Text(conv.favorite ? 'Remove from favorites' : 'Add to favorites'),
+              onTap: () => Navigator.of(sheetContext).pop('favorite'),
+            ),
+            ListTile(
+              leading: Icon(conv.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined),
+              title: Text(conv.unreadCount > 0 ? 'Mark as read' : 'Mark as unread'),
+              onTap: () => Navigator.of(sheetContext).pop('read'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+              title: const Text('Delete chat', style: TextStyle(color: Colors.redAccent)),
+              onTap: () => Navigator.of(sheetContext).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'pin':
+        final ok = await _chatStorage.setPinned(conv.peerId, !conv.pinned);
+        if (!ok) _showSnackBar('You can only pin up to 3 chats.');
+      case 'favorite':
+        await _chatStorage.setFavorite(conv.peerId, !conv.favorite);
+      case 'read':
+        conv.unreadCount > 0
+            ? await _chatStorage.markRead(conv.peerId)
+            : await _chatStorage.markUnread(conv.peerId);
+      case 'delete':
+        final confirm = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text('Delete chat with $name?'),
+            content: const Text('Messages in this chat will be deleted from this device.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Delete chat'),
+              ),
+            ],
+          ),
+        );
+        if (confirm == true) {
+          if (_selectedDesktopChatPeerId == conv.peerId) {
+            setState(() => _selectedDesktopChatPeerId = null);
+          }
+          await _chatStorage.deleteConversation(conv.peerId);
+        }
+    }
   }
 
   Widget _buildCallsTab(bool isDark) {
@@ -1976,6 +2117,21 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          // Wide screens: "new chat / call / contact" sits in the header (the
+          // side rail replaces the bottom bar and its round button).
+          if (_isWideLayout && fab != null)
+            IconButton(
+              tooltip: fab is FloatingActionButton ? fab.tooltip : null,
+              onPressed: fab is FloatingActionButton ? fab.onPressed : null,
+              icon: Icon(
+                _navIndex == 1
+                    ? Icons.add_call
+                    : _navIndex == 2
+                        ? Icons.person_add_alt_1_rounded
+                        : Icons.add_comment_outlined,
+                size: 22,
+              ),
+            ),
           if (_navIndex == 0)
             IconButton(
               tooltip: 'Copy My ID (${widget.personalId})',
@@ -2027,8 +2183,8 @@ class _HomeScreenState extends State<HomeScreen> {
           _buildSettingsTab(isDark),
         ],
       ),
-      floatingActionButton: fab,
-      bottomNavigationBar: Container(
+      floatingActionButton: _isWideLayout ? null : fab,
+      bottomNavigationBar: _isWideLayout ? null : Container(
         decoration: BoxDecoration(
           border: Border(
             top: BorderSide(
@@ -2084,12 +2240,53 @@ class _HomeScreenState extends State<HomeScreen> {
       return _buildLeftPane(isDark);
     }
 
-    // WhatsApp Web Desktop Split View
+    // Desktop / wide window: side rail + chat list + open chat.
+    final totalUnread = _chatStorage.totalUnreadCount;
+    final borderColor = isDark ? AppTheme.darkBorder : AppTheme.lightBorder;
+    Widget railIcon(IconData icon, {int badge = 0}) => Badge(
+          isLabelVisible: badge > 0,
+          backgroundColor: AppTheme.brandAccent,
+          label: Text('$badge'),
+          child: Icon(icon),
+        );
+
     return Scaffold(
       body: Row(
         children: [
+          NavigationRail(
+            selectedIndex: _navIndex,
+            onDestinationSelected: (i) => setState(() => _navIndex = i),
+            labelType: NavigationRailLabelType.none,
+            minWidth: 64,
+            groupAlignment: -1,
+            backgroundColor: isDark ? AppTheme.darkCard : AppTheme.lightSearchFill,
+            indicatorColor: AppTheme.brandAccent.withValues(alpha: 0.22),
+            destinations: [
+              NavigationRailDestination(
+                icon: railIcon(Icons.chat_outlined, badge: totalUnread),
+                selectedIcon: railIcon(Icons.chat_rounded, badge: totalUnread),
+                label: const Text('Chats'),
+              ),
+              const NavigationRailDestination(
+                icon: Icon(Icons.call_outlined),
+                selectedIcon: Icon(Icons.call_rounded),
+                label: Text('Calls'),
+              ),
+              const NavigationRailDestination(
+                icon: Icon(Icons.people_outline_rounded),
+                selectedIcon: Icon(Icons.people_rounded),
+                label: Text('Contacts'),
+              ),
+              const NavigationRailDestination(
+                icon: Icon(Icons.settings_outlined),
+                selectedIcon: Icon(Icons.settings_rounded),
+                label: Text('Settings'),
+              ),
+            ],
+          ),
+          VerticalDivider(width: 1, thickness: 1, color: borderColor),
           SizedBox(
-            width: 390,
+            width: 400,
             child: _buildLeftPane(isDark),
           ),
           VerticalDivider(
