@@ -1,38 +1,38 @@
 import 'package:flutter/material.dart';
 
-/// Authentic WhatsApp Light & Dark color palette and ThemeData.
+/// Zymo Call light & dark colour palette and ThemeData (Zymo teal, from the logo).
 class AppTheme {
   AppTheme._();
 
-  // Authentic WhatsApp Greens
-  static const Color whatsappGreen = Color(0xFF25D366);
-  static const Color emerald = Color(0xFF00A884);
-  static const Color emeraldDark = Color(0xFF008069);
-  static const Color emeraldSoft = Color(0xFF25D366);
-  static const Color tealHeader = Color(0xFF075E54);
+  // Zymo teal (the logo colour)
+  static const Color brandAccent = Color(0xFF14A8A4);
+  static const Color emerald = Color(0xFF0E8C89);
+  static const Color emeraldDark = Color(0xFF0B6B69);
+  static const Color emeraldSoft = Color(0xFF14A8A4);
+  static const Color tealHeader = Color(0xFF0E7C7B);
 
-  // Light Mode (WhatsApp White/Clean)
+  // Light Mode
   static const Color lightScaffold = Color(0xFFFFFFFF);
   static const Color lightCard = Color(0xFFFFFFFF);
-  static const Color lightSearchFill = Color(0xFFF0F2F5);
-  static const Color lightBorder = Color(0xFFE9EDEF);
-  static const Color lightChatBg = Color(0xFFEFEAE2);
-  static const Color lightOutgoingBubble = Color(0xFFD9FDD3);
+  static const Color lightSearchFill = Color(0xFFEEF3F4);
+  static const Color lightBorder = Color(0xFFE6EEEF);
+  static const Color lightChatBg = Color(0xFFEAF2F3);
+  static const Color lightOutgoingBubble = Color(0xFFCDEFEA);
   static const Color lightIncomingBubble = Color(0xFFFFFFFF);
-  static const Color lightSecondaryText = Color(0xFF667781);
+  static const Color lightSecondaryText = Color(0xFF5F7173);
 
-  // Dark Mode (WhatsApp Official Dark)
-  static const Color darkScaffold = Color(0xFF0B141A);
-  static const Color darkCard = Color(0xFF111B21);
-  static const Color darkElevated = Color(0xFF202C33);
-  static const Color darkBorder = Color(0xFF1F2C34);
-  static const Color darkChatBg = Color(0xFF0B141A);
-  static const Color darkOutgoingBubble = Color(0xFF005C4B);
-  static const Color darkIncomingBubble = Color(0xFF202C33);
-  static const Color darkSecondaryText = Color(0xFF8696A0);
+  // Dark Mode 
+  static const Color darkScaffold = Color(0xFF0C1517);
+  static const Color darkCard = Color(0xFF111E21);
+  static const Color darkElevated = Color(0xFF1B2B2F);
+  static const Color darkBorder = Color(0xFF1E2E31);
+  static const Color darkChatBg = Color(0xFF0C1517);
+  static const Color darkOutgoingBubble = Color(0xFF0F4F4C);
+  static const Color darkIncomingBubble = Color(0xFF1B2B2F);
+  static const Color darkSecondaryText = Color(0xFF8A9DA0);
 
   static const List<Color> _avatarColors = [
-    Color(0xFF00A884),
+    Color(0xFF0E8C89),
     Color(0xFF009DE2),
     Color(0xFF7F66FF),
     Color(0xFFE542A3),
@@ -54,7 +54,7 @@ class AppTheme {
       seedColor: emerald,
       brightness: Brightness.light,
       primary: emerald,
-      secondary: whatsappGreen,
+      secondary: brandAccent,
       surface: lightCard,
     );
 
@@ -67,14 +67,14 @@ class AppTheme {
       scaffoldBackgroundColor: lightScaffold,
       appBarTheme: const AppBarTheme(
         backgroundColor: lightScaffold,
-        foregroundColor: Color(0xFF111B21),
+        foregroundColor: Color(0xFF111E21),
         elevation: 0,
         scrolledUnderElevation: 0.5,
         surfaceTintColor: Colors.transparent,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: lightScaffold,
-        indicatorColor: whatsappGreen.withValues(alpha: 0.18),
+        indicatorColor: brandAccent.withValues(alpha: 0.18),
         elevation: 0,
         height: 68,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -82,12 +82,12 @@ class AppTheme {
           return TextStyle(
             fontSize: 12,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? const Color(0xFF111B21) : lightSecondaryText,
+            color: selected ? const Color(0xFF111E21) : lightSecondaryText,
           );
         }),
       ),
       floatingActionButtonTheme: const FloatingActionButtonThemeData(
-        backgroundColor: whatsappGreen,
+        backgroundColor: brandAccent,
         foregroundColor: Colors.white,
         elevation: 3,
       ),
@@ -127,7 +127,7 @@ class AppTheme {
     final scheme = ColorScheme.fromSeed(
       seedColor: emerald,
       brightness: Brightness.dark,
-      primary: whatsappGreen,
+      primary: brandAccent,
       secondary: emerald,
       surface: darkCard,
     );
@@ -141,14 +141,14 @@ class AppTheme {
       scaffoldBackgroundColor: darkScaffold,
       appBarTheme: const AppBarTheme(
         backgroundColor: darkScaffold,
-        foregroundColor: Color(0xFFE9EDEF),
+        foregroundColor: Color(0xFFE6EEEF),
         elevation: 0,
         scrolledUnderElevation: 0.5,
         surfaceTintColor: Colors.transparent,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: darkScaffold,
-        indicatorColor: whatsappGreen.withValues(alpha: 0.18),
+        indicatorColor: brandAccent.withValues(alpha: 0.18),
         elevation: 0,
         height: 68,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -156,13 +156,13 @@ class AppTheme {
           return TextStyle(
             fontSize: 12,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? const Color(0xFFE9EDEF) : darkSecondaryText,
+            color: selected ? const Color(0xFFE6EEEF) : darkSecondaryText,
           );
         }),
       ),
       floatingActionButtonTheme: const FloatingActionButtonThemeData(
-        backgroundColor: whatsappGreen,
-        foregroundColor: Color(0xFF0B141A),
+        backgroundColor: brandAccent,
+        foregroundColor: Color(0xFF0C1517),
         elevation: 3,
       ),
       cardTheme: CardThemeData(
@@ -187,7 +187,7 @@ class AppTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(24),
-          borderSide: const BorderSide(color: whatsappGreen, width: 1.2),
+          borderSide: const BorderSide(color: brandAccent, width: 1.2),
         ),
       ),
       dividerTheme: const DividerThemeData(

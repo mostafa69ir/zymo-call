@@ -880,7 +880,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             FilledButton(
               style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.whatsappGreen,
+                backgroundColor: AppTheme.brandAccent,
                 foregroundColor: Colors.white,
               ),
               onPressed: () async {
@@ -935,7 +935,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 alignment: Alignment.center,
                 child: const CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: AppTheme.whatsappGreen,
+                  color: AppTheme.brandAccent,
                 ),
               );
             } else if (bytes == null || bytes.isEmpty) {
@@ -990,7 +990,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     alignment: Alignment.center,
                     child: const CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: AppTheme.whatsappGreen,
+                      color: AppTheme.brandAccent,
                     ),
                   );
                 },
@@ -1136,8 +1136,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final bubbleColor = isMe
         ? (isDark ? AppTheme.darkOutgoingBubble : AppTheme.lightOutgoingBubble)
         : (isDark ? AppTheme.darkIncomingBubble : AppTheme.lightIncomingBubble);
-    final textColor = isDark ? const Color(0xFFE9EDEF) : const Color(0xFF111B21);
-    final metaColor = isDark ? const Color(0xFF8696A0) : const Color(0xFF667781);
+    final textColor = isDark ? const Color(0xFFE6EEEF) : const Color(0xFF111E21);
+    final metaColor = isDark ? const Color(0xFF8A9DA0) : const Color(0xFF5F7173);
 
     final bubble = Container(
       margin: EdgeInsets.only(top: 3, bottom: msg.reactions.isEmpty ? 3 : 0),
@@ -1353,23 +1353,14 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: _pendingPeerKey != null ? 'Security code changed' : 'Verify security code',
-            icon: _pendingPeerKey != null
-                ? const Icon(Icons.gpp_maybe_outlined, size: 22, color: Colors.orange)
-                : const Icon(Icons.verified_user_outlined, size: 21),
-            onPressed: _showSecurityCodeDialog,
-          ),
-          IconButton(
-            tooltip: hasSavedContact ? 'Edit contact name' : 'Save to Contacts',
-            icon: Icon(
-              hasSavedContact
-                  ? Icons.edit_outlined
-                  : Icons.person_add_alt_1_outlined,
-              size: 21,
+          // A changed security code stays visible as a warning; otherwise it
+          // lives in the menu, so the header has room for "last seen …".
+          if (_pendingPeerKey != null)
+            IconButton(
+              tooltip: 'Security code changed',
+              icon: const Icon(Icons.gpp_maybe_outlined, size: 22, color: Colors.orange),
+              onPressed: _showSecurityCodeDialog,
             ),
-            onPressed: _showQuickSaveContactDialog,
-          ),
           IconButton(
             tooltip: 'Video Call',
             icon: const Icon(Icons.videocam_outlined),
@@ -1385,6 +1376,23 @@ class _ChatScreenState extends State<ChatScreen> {
               if (!widget.embedded) Navigator.of(context).pop();
               widget.onStartCall(widget.peerPersonalId, isVideo: false);
             },
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More',
+            onSelected: (value) {
+              if (value == 'contact') _showQuickSaveContactDialog();
+              if (value == 'security') _showSecurityCodeDialog();
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'contact',
+                child: Text(hasSavedContact ? 'Edit contact name' : 'Save to contacts'),
+              ),
+              const PopupMenuItem(
+                value: 'security',
+                child: Text('Verify security code'),
+              ),
+            ],
           ),
           const SizedBox(width: 4),
         ],
@@ -1481,7 +1489,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             height: 20,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: AppTheme.whatsappGreen,
+                              color: AppTheme.brandAccent,
                             ),
                           )
                         : Icon(
@@ -1523,7 +1531,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(width: 8),
                   Material(
-                    color: AppTheme.whatsappGreen,
+                    color: AppTheme.brandAccent,
                     shape: const CircleBorder(),
                     child: InkWell(
                       onTap: _sendMessage,
