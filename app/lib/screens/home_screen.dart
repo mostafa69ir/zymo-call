@@ -561,6 +561,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool get _isWideLayout => MediaQuery.of(context).size.width >= 820;
 
+  /// Side rail instead of the bottom bar: any window wider than a phone
+  /// (desktop, tablet, browser), like WhatsApp Desktop.
+  bool get _showRail => MediaQuery.of(context).size.width >= 600;
+
   void _openChat(String peerId) {
     if (_isWideLayout) {
       setState(() => _selectedDesktopChatPeerId = peerId);
@@ -1291,7 +1295,9 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         _buildSearchBar(isDark),
         // Filter chips, like WhatsApp: All / Unread / Favourites.
-        SingleChildScrollView(
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: Row(
@@ -1300,6 +1306,7 @@ class _HomeScreenState extends State<HomeScreen> {
               chip('unread', 'Unread'),
               chip('favorites', 'Favorites'),
             ],
+          ),
           ),
         ),
         if (kIsWeb && widget.initialRoomId != null)
@@ -2119,7 +2126,7 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           // Wide screens: "new chat / call / contact" sits in the header (the
           // side rail replaces the bottom bar and its round button).
-          if (_isWideLayout && fab != null)
+          if (_showRail && fab != null)
             IconButton(
               tooltip: fab is FloatingActionButton ? fab.tooltip : null,
               onPressed: fab is FloatingActionButton ? fab.onPressed : null,
@@ -2183,8 +2190,8 @@ class _HomeScreenState extends State<HomeScreen> {
           _buildSettingsTab(isDark),
         ],
       ),
-      floatingActionButton: _isWideLayout ? null : fab,
-      bottomNavigationBar: _isWideLayout ? null : Container(
+      floatingActionButton: _showRail ? null : fab,
+      bottomNavigationBar: _showRail ? null : Container(
         decoration: BoxDecoration(
           border: Border(
             top: BorderSide(
@@ -2236,7 +2243,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    if (!_isWideLayout) {
+    if (!_showRail) {
       return _buildLeftPane(isDark);
     }
 
@@ -2285,15 +2292,20 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           VerticalDivider(width: 1, thickness: 1, color: borderColor),
-          SizedBox(
-            width: 400,
-            child: _buildLeftPane(isDark),
-          ),
-          VerticalDivider(
+          // Medium window: rail + list only; the chat opens over it.
+          if (!_isWideLayout) Expanded(child: _buildLeftPane(isDark)),
+          if (_isWideLayout)
+            SizedBox(
+              width: 400,
+              child: _buildLeftPane(isDark),
+            ),
+          if (_isWideLayout)
+            VerticalDivider(
             width: 1,
             thickness: 1,
             color: isDark ? AppTheme.darkBorder : AppTheme.lightBorder,
           ),
+          if (_isWideLayout)
           Expanded(
             child: _selectedDesktopChatPeerId != null
                 ? ChatScreen(
