@@ -4,10 +4,10 @@ import 'dart:js_interop';
 external bool _supported();
 
 @JS('zymoPip.arm')
-external bool _arm(String streamId);
+external bool _arm(JSArray<JSString> ids);
 
 @JS('zymoPip.start')
-external bool _start(String streamId);
+external bool _start(JSArray<JSString> ids);
 
 @JS('zymoPip.stop')
 external void _stop();
@@ -27,18 +27,17 @@ class PipService {
   }
 
   /// Lets the browser start picture-in-picture by itself when the app is left.
-  static void arm(String? streamId) {
-    if (streamId == null) return;
+  static void arm(List<String> ids) {
     try {
-      _arm(streamId);
+      _arm(ids.map((e) => e.toJS).toList().toJS);
     } catch (_) {}
   }
 
-  /// Starts picture-in-picture now (call from a button tap).
-  static bool start(String? streamId) {
-    if (streamId == null) return false;
+  /// Starts picture-in-picture now (call from a button tap). [ids]: the
+  /// remote stream id and its video track ids.
+  static bool start(List<String> ids) {
     try {
-      return _start(streamId);
+      return _start(ids.map((e) => e.toJS).toList().toJS);
     } catch (_) {
       return false;
     }

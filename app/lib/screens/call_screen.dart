@@ -279,7 +279,7 @@ class _CallScreenState extends State<CallScreen> {
       // Web: let the browser float the other person's video when the app is left.
       if (kIsWeb && widget.isVideoCall) {
         Future.delayed(const Duration(milliseconds: 800),
-            () => PipService.arm(_webrtc.remoteRenderer.srcObject?.id));
+            () => PipService.arm(_remoteVideoIds()));
       }
       if (!mounted) return;
       setState(() {});
@@ -979,7 +979,7 @@ class _CallScreenState extends State<CallScreen> {
                               tooltip: 'Floating video',
                               active: true,
                               onPressed: () {
-                                final ok = PipService.start(_webrtc.remoteRenderer.srcObject?.id);
+                                final ok = PipService.start(_remoteVideoIds());
                                 if (!ok && mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                                     content: Text('Floating video starts once the other person\'s video is showing.'),
@@ -1014,6 +1014,14 @@ class _CallScreenState extends State<CallScreen> {
         ),
       ),
     );
+  }
+
+  /// The other person's stream id and video track ids, to find their video
+  /// element for picture-in-picture on the web.
+  List<String> _remoteVideoIds() {
+    final stream = _webrtc.remoteRenderer.srcObject;
+    if (stream == null) return const [];
+    return [stream.id, ...stream.getVideoTracks().map((t) => t.id ?? '').where((id) => id.isNotEmpty)];
   }
 
   Widget _buildCameraOffMainView() {
