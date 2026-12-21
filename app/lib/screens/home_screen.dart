@@ -281,6 +281,16 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     };
 
+    _signaling.onReceipt = (data) {
+      final fromId = data['fromId']?.toString() ?? '';
+      final type = data['type']?.toString() ?? '';
+      final ids = (data['ids'] is List)
+          ? (data['ids'] as List).map((e) => '$e').toList()
+          : const <String>[];
+      if (fromId.isEmpty || ids.isEmpty) return;
+      _chatStorage.applyReceipt(fromId, ids, type);
+    };
+
     _signaling.onNewMessage = (data) async {
       final msg = await SecureMessaging.receive(data, myId: widget.personalId);
       if (msg == null) return;
@@ -288,6 +298,10 @@ class _HomeScreenState extends State<HomeScreen> {
         msg,
         myPersonalId: widget.personalId,
       );
+      // Second grey tick on the sender's side: it reached this device.
+      if (added && msg.fromId != widget.personalId) {
+        _signaling.sendReceipt(msg.fromId, [msg.id], 'delivered');
+      }
       if (!added || !mounted) return;
 
       if (msg.fromId != widget.personalId &&

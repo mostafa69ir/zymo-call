@@ -21,7 +21,17 @@ class SecureMessaging {
 
   /// Encrypts and sends [msg]. Returns null on success, or a message to show
   /// the user explaining why it wasn't sent.
-  static Future<String?> send(ChatMessage msg) async {
+  static Future<String?> send(ChatMessage msg) async => (await sendWithResult(msg)).error;
+
+  /// Like [send], and also says whether the message reached one of the
+  /// recipient's open devices right away (for the double tick).
+  static Future<({String? error, bool delivered})> sendWithResult(ChatMessage msg) async {
+    var delivered = false;
+    final error = await _send(msg, (d) => delivered = d);
+    return (error: error, delivered: error == null && delivered);
+  }
+
+  static Future<String?> _send(ChatMessage msg, void Function(bool delivered) onOk) async {
     final lookup = await _signaling.fetchIdentityKey(msg.toId);
     if (lookup == null) {
       return 'Not connected. Check your internet and try again.';
@@ -55,7 +65,10 @@ class SecureMessaging {
       envelope: envelope,
     );
     if (res == null) return 'Not connected. Check your internet and try again.';
-    if (res['ok'] == true) return null;
+    if (res['ok'] == true) {
+      onOk(res['delivered'] == true);
+      return null;
+    }
     switch (res['error']) {
       case 'RECIPIENT_NOT_UPGRADED':
         return 'ID ${msg.toId} needs to update Zymo Call before you can send them messages.';
@@ -146,6 +159,16 @@ class SecureMessaging {
   static Map<String, dynamic> _toPayload(ChatMessage msg) => {
         'id': msg.id,
         't': msg.text,
+        if (msg.kind != null) 'kd': msg.kind,
+        if (msg.targetId != null) 'tg': msg.targetId,
+        if (msg.value != null) 'v': msg.value,
+        if (msg.forwarded) 'fw': true,
+        if (msg.hasReply)
+          'rp': {
+            'i': msg.replyToId,
+            't': msg.replyToText ?? '',
+            'f': msg.replyToFromId ?? '',
+          },
         if (msg.hasAttachment)
           'a': {
             'u': msg.attachmentUrl,
@@ -169,7 +192,21 @@ class SecureMessaging {
     // Only accept attachments hosted on our own server (main or mirror),
     // pointed at whichever of the two works on this network.
     final String? url = WebRtcConfig.ownFileUrl(att?['u']?.toString());
+    final rp = payload['rp'] is Map ? Map<String, dynamic>.from(payload['rp'] as Map) : null;
+    final kind = payload['kd']?.toString();
+    String? clip(Object? v, int max) {
+      final t = v?.toString();
+      if (t == null) return null;
+      return t.length > max ? t.substring(0, max) : t;
+    }
     return ChatMessage(
+      kind: (kind == 'reaction' || kind == 'delete') ? kind : null,
+      targetId: clip(payload['tg'], 64),
+      value: clip(payload['v'], 16),
+      forwarded: payload['fw'] == true,
+      replyToId: clip(rp?['i'], 64),
+      replyToText: clip(rp?['t'], 300),
+      replyToFromId: clip(rp?['f'], 16),
       id: id,
       fromId: fromId,
       toId: toId,

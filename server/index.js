@@ -288,6 +288,7 @@ function loadUsersFromDisk() {
             apnsVoipToken: profile.apnsVoipToken || null,
             webPushSubscription: profile.webPushSubscription || null,
             platform: profile.platform || 'unknown',
+            lastSeenMs: Number(profile.lastSeenMs) || null,
             updatedAt: profile.updatedAt || Date.now(),
           });
         }
@@ -317,6 +318,7 @@ function schedulePersistUsers() {
           apnsVoipToken: profile.apnsVoipToken,
           webPushSubscription: profile.webPushSubscription,
           platform: profile.platform,
+          lastSeenMs: profile.lastSeenMs || null,
           updatedAt: profile.updatedAt,
         };
       }
@@ -765,6 +767,32 @@ function getUserSocket(profile) {
   return s;
 }
 
+// Read / delivery receipts for users who are offline, sent when they come back
+// (memory only; a server restart drops them, which only leaves grey ticks).
+const pendingReceipts = new Map(); // personalId -> [{ fromId, ids, type }]
+const MAX_PENDING_RECEIPTS = 300;
+
+function queueReceipt(toId, receipt) {
+  let list = pendingReceipts.get(toId);
+  if (!list) {
+    list = [];
+    pendingReceipts.set(toId, list);
+  }
+  list.push(receipt);
+  if (list.length > MAX_PENDING_RECEIPTS) list.splice(0, list.length - MAX_PENDING_RECEIPTS);
+}
+
+// Tells every connection watching `personalId` (its chat is open) whether it is
+// online and when it was last seen.
+function notifyPresence(personalId) {
+  const profile = users.get(personalId);
+  const online = liveSocketsFor(personalId).length > 0;
+  const update = { personalId, online, lastSeenMs: (profile && profile.lastSeenMs) || null };
+  for (const s of io.sockets.sockets.values()) {
+    if (s.connected && s.data.watching === personalId) s.emit('presence', update);
+  }
+}
+
 function removeSocketFromCurrentRoom(socket) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
@@ -907,6 +935,7 @@ io.on('connection', (socket) => {
           ? payload.webPushSubscription
           : base.webPushSubscription || null,
       platform: payload.platform || base.platform || 'unknown',
+      lastSeenMs: base.lastSeenMs || null,
       updatedAt: Date.now(),
     };
 
@@ -934,6 +963,66 @@ io.on('connection', (socket) => {
       }
       console.log(`[Chat] Delivered ${queued.length} queued message(s) to ID ${personalId}`);
     }
+
+    const receipts = pendingReceipts.get(personalId);
+    if (receipts && receipts.length > 0) {
+      pendingReceipts.delete(personalId);
+      for (const r of receipts) socket.emit('receipt', r);
+    }
+    notifyPresence(personalId);
+  });
+
+  // "Typing…": relayed to every open connection of the other ID, never stored.
+  socket.on('typing', (payload) => {
+    const fromId = String(socket.data.personalId || '').trim();
+    const toId = String((payload && payload.toId) || '').trim();
+    if (!fromId || !PERSONAL_ID_REGEX.test(toId)) return;
+    if (!rateLimit(`typing:user:${fromId}`, 60, 60 * 1000)) return;
+    const update = { fromId, on: Boolean(payload && payload.on) };
+    for (const ts of liveSocketsFor(toId)) ts.emit('typing', update);
+  });
+
+  // Delivery / read receipts: only message ids, which the server already saw
+  // when it relayed the messages. Queued in memory if the sender is offline.
+  socket.on('receipt', (payload) => {
+    const fromId = String(socket.data.personalId || '').trim();
+    const toId = String((payload && payload.toId) || '').trim();
+    const type = payload && payload.type;
+    if (!fromId || !PERSONAL_ID_REGEX.test(toId)) return;
+    if (type !== 'delivered' && type !== 'read') return;
+    if (!rateLimit(`receipt:user:${fromId}`, 120, 60 * 1000)) return;
+    const ids = (Array.isArray(payload.ids) ? payload.ids : [])
+      .filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)
+      .slice(0, 200);
+    if (ids.length === 0) return;
+    const receipt = { fromId, ids, type };
+    const targets = liveSocketsFor(toId);
+    if (targets.length > 0) {
+      for (const ts of targets) ts.emit('receipt', receipt);
+    } else {
+      queueReceipt(toId, receipt);
+    }
+  });
+
+  // Online / last seen for the chat this connection has open. Updates follow
+  // through 'presence' until it watches another ID.
+  socket.on('watch-presence', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const personalId = String((payload && payload.personalId) || '').trim();
+    if (!socket.data.personalId || !PERSONAL_ID_REGEX.test(personalId)) {
+      return ack({ ok: false, error: 'INVALID' });
+    }
+    if (!rateLimit(`presence:sock:${socket.id}`, 60, 60 * 1000)) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    socket.data.watching = personalId;
+    const profile = users.get(personalId);
+    ack({
+      ok: true,
+      personalId,
+      online: liveSocketsFor(personalId).length > 0,
+      lastSeenMs: (profile && profile.lastSeenMs) || null,
+    });
   });
 
   // Stores (or replaces) this account's recovery backup. Only the owner device can do this.
@@ -1445,6 +1534,10 @@ io.on('connection', (socket) => {
       console.log(`[Users] ID ${personalId} logged out on this device (push tokens cleared)`);
     }
     socket.data.personalId = null;
+    if (personalId) {
+      if (profile) profile.lastSeenMs = Date.now();
+      notifyPresence(personalId);
+    }
     if (typeof ack === 'function') ack({ ok: true });
   });
 
@@ -1464,6 +1557,12 @@ io.on('connection', (socket) => {
         const other = liveSocketsFor(personalId).find((s) => s.id !== socket.id);
         profile.socketId = other ? other.id : null;
         if (!other) console.log(`[Users] ID ${personalId} went offline (push tokens retained)`);
+      }
+      if (profile && liveSocketsFor(personalId).every((s) => s.id === socket.id)) {
+        profile.lastSeenMs = Date.now();
+        schedulePersistUsers();
+        // This socket still counts as connected while disconnecting: report after it is gone.
+        setImmediate(() => notifyPresence(personalId));
       }
     }
   });

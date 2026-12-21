@@ -400,7 +400,8 @@ class _CallScreenState extends State<CallScreen> {
                     text: text,
                     timestampMs: DateTime.now().millisecondsSinceEpoch,
                   );
-                  final error = await SecureMessaging.send(msg);
+                  final result = await SecureMessaging.sendWithResult(msg);
+                  final error = result.error;
                   if (error != null) {
                     controller.text = text;
                     if (context.mounted) {
@@ -410,7 +411,10 @@ class _CallScreenState extends State<CallScreen> {
                     }
                     return;
                   }
-                  await _chatStorage.addMessage(msg, myPersonalId: myId);
+                  await _chatStorage.addMessage(
+                    msg.copyWith(status: result.delivered ? 'delivered' : 'sent'),
+                    myPersonalId: myId,
+                  );
                 }
 
                 return Column(

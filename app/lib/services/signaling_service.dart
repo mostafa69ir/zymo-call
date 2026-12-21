@@ -48,6 +48,17 @@ class SignalingService {
   SignalPayloadCallback? onCallRejected;
   SignalPayloadCallback? onCallCancelled;
   SignalPayloadCallback? onNewMessage;
+
+  /// Delivery / read receipts for my messages: {fromId, ids, type}.
+  SignalPayloadCallback? onReceipt;
+
+  /// "Typing…" from another ID: {fromId, on}.
+  final StreamController<Map<String, dynamic>> typingEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Online / last seen of IDs this device watches: {personalId, online, lastSeenMs}.
+  final StreamController<Map<String, dynamic>> presenceEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
   void Function(String message)? onCallError;
 
   // Active WebRTC room callbacks (owned by CallScreen)
@@ -178,6 +189,18 @@ class SignalingService {
       if (data is Map) {
         onNewMessage?.call(Map<String, dynamic>.from(data));
       }
+    });
+
+    _socket!.on('receipt', (data) {
+      if (data is Map) onReceipt?.call(Map<String, dynamic>.from(data));
+    });
+
+    _socket!.on('typing', (data) {
+      if (data is Map) typingEvents.add(Map<String, dynamic>.from(data));
+    });
+
+    _socket!.on('presence', (data) {
+      if (data is Map) presenceEvents.add(Map<String, dynamic>.from(data));
     });
 
     // --- WebRTC Room Signaling events ---
@@ -419,6 +442,29 @@ class SignalingService {
       'timestampMs': timestampMs,
       'enc': envelope,
     });
+  }
+
+  /// Tells [toId] that I am (or stopped) typing to them.
+  void sendTyping(String toId, bool on) {
+    final socket = _socket;
+    if (socket == null || !socket.connected) return;
+    socket.emit('typing', {'toId': toId, 'on': on});
+  }
+
+  /// Tells [toId] that their messages [ids] reached me ('delivered') or that
+  /// I opened them ('read').
+  void sendReceipt(String toId, List<String> ids, String type) {
+    if (ids.isEmpty) return;
+    final socket = _socket;
+    if (socket == null || !socket.connected) return;
+    socket.emit('receipt', {'toId': toId, 'ids': ids.take(200).toList(), 'type': type});
+  }
+
+  /// Online state and last seen of [personalId]; the server also sends
+  /// updates to [presenceEvents] while this connection watches it.
+  Future<Map<String, dynamic>?> watchPresence(String personalId) {
+    return _request('watch-presence', {'personalId': personalId},
+        timeout: const Duration(seconds: 6));
   }
 
   void callUser({
