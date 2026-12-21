@@ -464,6 +464,21 @@ class SignalingService {
     });
   }
 
+  /// Saves my profile name and "about". Returns null on success, else an error code.
+  Future<String?> setProfile({required String name, required String about}) async {
+    final res = await _request('set-profile', {'name': name, 'about': about});
+    if (res == null) return 'NETWORK';
+    return res['ok'] == true ? null : '${res['error'] ?? 'UNKNOWN'}';
+  }
+
+  /// Public profiles of [ids]: {id: {name, about, avatarVersion}}, or null offline.
+  Future<Map<String, dynamic>?> getProfiles(List<String> ids) async {
+    final res = await _request('get-profiles', {'ids': ids.take(100).toList()},
+        timeout: const Duration(seconds: 8));
+    if (res == null || res['ok'] != true || res['profiles'] is! Map) return null;
+    return Map<String, dynamic>.from(res['profiles'] as Map);
+  }
+
   /// Tells [toId] that I am (or stopped) typing to them.
   void sendTyping(String toId, bool on) {
     final socket = _socket;

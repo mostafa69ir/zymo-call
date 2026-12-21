@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'profile_service.dart';
 
 class ContactEntry {
   const ContactEntry({
@@ -74,23 +77,28 @@ class ContactsService {
   bool hasContact(String personalId) => _contacts.containsKey(personalId.trim());
 
   /// Returns saved contact name if present, otherwise `ID <personalId>`.
+  /// The name to show: my own name for this contact, else the name they gave
+  /// themselves in their profile, else their ID (like WhatsApp).
   String displayNameFor(String personalId) {
     final entry = _contacts[personalId.trim()];
     if (entry != null && entry.name.trim().isNotEmpty) {
       return entry.name.trim();
     }
-    return 'ID $personalId';
+    return ProfileService.instance.nameOf(personalId.trim()) ?? 'ID $personalId';
   }
 
   /// Returns avatar initials (1-2 characters from contact name, or first 2 digits of ID).
   String avatarLabelFor(String personalId) {
     final entry = _contacts[personalId.trim()];
-    if (entry != null && entry.name.trim().isNotEmpty) {
-      final parts = entry.name.trim().split(RegExp(r'\s+'));
+    final name = (entry != null && entry.name.trim().isNotEmpty)
+        ? entry.name.trim()
+        : ProfileService.instance.nameOf(personalId.trim());
+    if (name != null && name.isNotEmpty) {
+      final parts = name.split(RegExp(r'\s+'));
       if (parts.length >= 2 && parts[0].isNotEmpty && parts[1].isNotEmpty) {
-        return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+        return '${parts[0].characters.first}${parts[1].characters.first}'.toUpperCase();
       }
-      return entry.name.trim().substring(0, 1).toUpperCase();
+      return name.characters.first.toUpperCase();
     }
     return personalId.length >= 2 ? personalId.substring(0, 2) : personalId;
   }

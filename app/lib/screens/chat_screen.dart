@@ -15,7 +15,9 @@ import '../services/e2ee_service.dart';
 import '../services/file_saver_service.dart';
 import '../services/secure_messaging.dart';
 import '../services/signaling_service.dart';
+import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/zymo_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -82,6 +84,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.setActivePeer(widget.peerPersonalId);
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
+    ProfileService.instance.changes.addListener(_onMessagesChanged);
     _e2ee.changes.addListener(_refreshPendingKey);
     _refreshPendingKey();
     _typingSub = _signaling.typingEvents.stream.listen(_onPeerTyping);
@@ -184,6 +187,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     _storage.changes.removeListener(_onMessagesChanged);
     _contacts.changes.removeListener(_onMessagesChanged);
+    ProfileService.instance.changes.removeListener(_onMessagesChanged);
     _e2ee.changes.removeListener(_refreshPendingKey);
     _stopTyping();
     _typingSub?.cancel();
@@ -365,13 +369,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             for (final id in peers)
               ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: AppTheme.avatarColorFor(id).withValues(alpha: 0.16),
-                  child: Text(
-                    _contacts.avatarLabelFor(id),
-                    style: TextStyle(color: AppTheme.avatarColorFor(id), fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
+                leading: ZymoAvatar(personalId: id),
                 title: Text(_contacts.displayNameFor(id)),
                 subtitle: Text('ID $id'),
                 onTap: () => Navigator.of(sheetContext).pop(id),
@@ -1391,7 +1389,6 @@ class _ChatScreenState extends State<ChatScreen> {
     final messages = _searching && query.isNotEmpty
         ? all.where((m) => !m.deleted && m.previewText.toLowerCase().contains(query)).toList()
         : all;
-    final avatarColor = AppTheme.avatarColorFor(widget.peerPersonalId);
     final chatBg = isDark ? AppTheme.darkChatBg : AppTheme.lightChatBg;
     final hasSavedContact = _contacts.hasContact(widget.peerPersonalId);
     final displayName = _contacts.displayNameFor(widget.peerPersonalId);
@@ -1423,18 +1420,7 @@ class _ChatScreenState extends State<ChatScreen> {
               )
             : Row(
           children: [
-            CircleAvatar(
-              radius: 19,
-              backgroundColor: avatarColor.withValues(alpha: 0.16),
-              child: Text(
-                _contacts.avatarLabelFor(widget.peerPersonalId),
-                style: TextStyle(
-                  color: avatarColor,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13,
-                ),
-              ),
-            ),
+            ZymoAvatar(personalId: widget.peerPersonalId, radius: 19),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
