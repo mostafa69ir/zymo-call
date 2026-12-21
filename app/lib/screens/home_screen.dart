@@ -95,6 +95,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Incoming call dialog state
   String? _incomingCallUuid;
+  bool _incomingIsVideo = true;
   bool _isIncomingDialogOpen = false;
   Timer? _incomingRingTimeout;
 
@@ -366,7 +367,7 @@ class _HomeScreenState extends State<HomeScreen> {
             id: callUuid.isNotEmpty ? callUuid : _uuid.v4(),
             peerId: callerId,
             isOutgoing: false,
-            isVideo: true,
+            isVideo: _incomingIsVideo,
             missed: true,
           );
         }
@@ -981,6 +982,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_isIncomingDialogOpen || !mounted) return;
     _isIncomingDialogOpen = true;
     _incomingCallUuid = callUuid;
+    _incomingIsVideo = isVideo;
     RingtoneService.setKeepScreenOn(true);
     RingtoneService.startIncomingRingtone();
 
