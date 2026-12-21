@@ -196,6 +196,7 @@ class WebRtcService {
   // nothing. A few seconds after connecting we check, and if so we open the
   // microphone again and hand the new track to the call.
   Timer? _micTimer;
+  static bool get _isIosWeb => kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
   int _micChecks = 0;
   int _micFixes = 0;
   num? _lastAudioPackets;
@@ -225,6 +226,13 @@ class WebRtcService {
         if (_lastAudioPackets != null && sent == _lastAudioPackets && _micChecks >= 3) broken = true;
         _lastAudioPackets = sent;
       }
+    }
+    // iPhone web app: every new microphone request shows the "allow
+    // microphone" prompt again in the middle of the call, and Safari's
+    // statistics there are not reliable enough to judge the microphone.
+    if (broken && _isIosWeb) {
+      debugPrint('[WebRTC] microphone looks silent, not reopening it on iPhone web');
+      broken = false;
     }
     if (broken && _micFixes < 2) {
       _micFixes++;
