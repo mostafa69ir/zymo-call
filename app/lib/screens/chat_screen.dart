@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -47,6 +48,24 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// The peer's new security code, when it changed and waits for review.
   String? _pendingPeerKey;
+
+  /// The message the next one replies to (swipe right or "Reply").
+  ChatMessage? _replyTo;
+
+  // "typing…" / "online" / "last seen" of the peer, in the header.
+  bool _peerTyping = false;
+  bool? _peerOnline;
+  int? _peerLastSeenMs;
+  Timer? _peerTypingTimer;
+  Timer? _presenceTimer;
+  StreamSubscription<Map<String, dynamic>>? _typingSub;
+  StreamSubscription<Map<String, dynamic>>? _presenceSub;
+
+  // My own "typing…" sent to the peer.
+  DateTime _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _typingOffTimer;
+
+  static const List<String> _quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   static const int _maxUploadBytes = 10 * 1024 * 1024; // 10 MB
 
   @override
@@ -57,7 +76,72 @@ class _ChatScreenState extends State<ChatScreen> {
     _contacts.changes.addListener(_onMessagesChanged);
     _e2ee.changes.addListener(_refreshPendingKey);
     _refreshPendingKey();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    _typingSub = _signaling.typingEvents.stream.listen(_onPeerTyping);
+    _presenceSub = _signaling.presenceEvents.stream.listen(_onPresence);
+    _watchPresence();
+    // Watching is per connection: renew it now and then (reconnects drop it).
+    _presenceTimer = Timer.periodic(const Duration(seconds: 45), (_) => _watchPresence());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToBottom();
+      _sendReadReceipts();
+    });
+  }
+
+  Future<void> _watchPresence() async {
+    final peer = widget.peerPersonalId;
+    final res = await _signaling.watchPresence(peer);
+    if (res != null && res['ok'] == true) _onPresence(res);
+  }
+
+  void _onPresence(Map<String, dynamic> data) {
+    if (!mounted || data['personalId']?.toString() != widget.peerPersonalId) return;
+    setState(() {
+      _peerOnline = data['online'] == true;
+      _peerLastSeenMs = (data['lastSeenMs'] as num?)?.toInt();
+      if (_peerOnline != true) _peerTyping = false;
+    });
+  }
+
+  void _onPeerTyping(Map<String, dynamic> data) {
+    if (!mounted || data['fromId']?.toString() != widget.peerPersonalId) return;
+    final on = data['on'] == true;
+    _peerTypingTimer?.cancel();
+    // If the "stopped" signal gets lost, stop showing it after a while.
+    if (on) _peerTypingTimer = Timer(const Duration(seconds: 6), () => _onPeerTyping({'fromId': widget.peerPersonalId, 'on': false}));
+    setState(() {
+      _peerTyping = on;
+      if (on) _peerOnline = true;
+    });
+  }
+
+  void _onInputChanged(String text) {
+    final peer = widget.peerPersonalId;
+    if (text.trim().isEmpty) {
+      _stopTyping();
+      return;
+    }
+    final now = DateTime.now();
+    if (now.difference(_lastTypingSent) > const Duration(seconds: 3)) {
+      _lastTypingSent = now;
+      _signaling.sendTyping(peer, true);
+    }
+    _typingOffTimer?.cancel();
+    _typingOffTimer = Timer(const Duration(seconds: 4), _stopTyping);
+  }
+
+  void _stopTyping() {
+    _typingOffTimer?.cancel();
+    if (_lastTypingSent.millisecondsSinceEpoch == 0) return;
+    _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
+    _signaling.sendTyping(widget.peerPersonalId, false);
+  }
+
+  /// Blue ticks on the other side: tells the peer which of their messages I saw.
+  Future<void> _sendReadReceipts() async {
+    final peer = widget.peerPersonalId;
+    if (_storage.activeOpenPeerId != peer) return;
+    final ids = await _storage.takeUnackedIncoming(peer);
+    if (ids.isNotEmpty) _signaling.sendReceipt(peer, ids, 'read');
   }
 
   Future<void> _refreshPendingKey() async {
@@ -71,8 +155,15 @@ class _ChatScreenState extends State<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.peerPersonalId != widget.peerPersonalId) {
+      _signaling.sendTyping(oldWidget.peerPersonalId, false);
       _storage.setActivePeer(widget.peerPersonalId);
       _pendingPeerKey = null;
+      _replyTo = null;
+      _peerTyping = false;
+      _peerOnline = null;
+      _peerLastSeenMs = null;
+      _watchPresence();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _sendReadReceipts());
       _refreshPendingKey();
       WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
     }
@@ -86,6 +177,11 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.changes.removeListener(_onMessagesChanged);
     _contacts.changes.removeListener(_onMessagesChanged);
     _e2ee.changes.removeListener(_refreshPendingKey);
+    _stopTyping();
+    _typingSub?.cancel();
+    _presenceSub?.cancel();
+    _presenceTimer?.cancel();
+    _peerTypingTimer?.cancel();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -94,7 +190,10 @@ class _ChatScreenState extends State<ChatScreen> {
   void _onMessagesChanged() {
     if (!mounted) return;
     setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToBottom();
+      _sendReadReceipts();
+    });
   }
 
   void _scrollToBottom() {
@@ -124,22 +223,275 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
 
     _inputController.clear();
+    _stopTyping();
+    final reply = _replyTo;
+    setState(() => _replyTo = null);
     final msg = ChatMessage(
       id: _uuid.v4(),
       fromId: widget.myPersonalId,
       toId: widget.peerPersonalId,
       text: text,
       timestampMs: DateTime.now().millisecondsSinceEpoch,
+      replyToId: reply?.id,
+      replyToText: reply == null ? null : _quoteText(reply),
+      replyToFromId: reply?.fromId,
     );
 
     // Encrypted on this device; only the recipient can read it.
-    final error = await SecureMessaging.send(msg);
-    if (error != null) {
+    final result = await SecureMessaging.sendWithResult(msg);
+    if (result.error != null) {
       if (_inputController.text.isEmpty) _inputController.text = text;
+      if (reply != null && mounted) setState(() => _replyTo = reply);
+      _showSnack(result.error!);
+      return;
+    }
+    await _storage.addMessage(
+      msg.copyWith(status: result.delivered ? 'delivered' : 'sent'),
+      myPersonalId: widget.myPersonalId,
+    );
+  }
+
+  /// Short text of [msg] for a reply quote.
+  String _quoteText(ChatMessage msg) {
+    final t = msg.previewText.replaceAll('\n', ' ');
+    return t.length > 200 ? '${t.substring(0, 200)}…' : t;
+  }
+
+  String _nameFor(String personalId) =>
+      personalId == widget.myPersonalId ? 'You' : _contacts.displayNameFor(personalId);
+
+  /// Sends a reaction / delete for [target] (encrypted like any message).
+  Future<String?> _sendControl(String kind, ChatMessage target, {String? value}) {
+    return SecureMessaging.send(ChatMessage(
+      id: _uuid.v4(),
+      fromId: widget.myPersonalId,
+      toId: widget.peerPersonalId,
+      text: '',
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      kind: kind,
+      targetId: target.id,
+      value: value,
+    ));
+  }
+
+  Future<void> _react(ChatMessage msg, String emoji) async {
+    final mine = msg.reactions[widget.myPersonalId];
+    final next = mine == emoji ? '' : emoji; // the same emoji again removes it
+    final error = await _sendControl('reaction', msg, value: next);
+    if (error != null) {
       _showSnack(error);
       return;
     }
-    await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
+    await _storage.updateMessage(widget.peerPersonalId, msg.id, (m) {
+      final r = Map<String, String>.from(m.reactions);
+      if (next.isEmpty) {
+        r.remove(widget.myPersonalId);
+      } else {
+        r[widget.myPersonalId] = next;
+      }
+      return m.copyWith(reactions: r);
+    });
+  }
+
+  void _startReply(ChatMessage msg) {
+    if (msg.deleted || msg.id.startsWith('call-')) return;
+    HapticFeedback.selectionClick();
+    setState(() => _replyTo = msg);
+  }
+
+  Future<void> _confirmDelete(ChatMessage msg) async {
+    final isMe = msg.fromId == widget.myPersonalId;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete message?'),
+        actions: [
+          if (isMe && !msg.deleted)
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('everyone'),
+              child: const Text('Delete for everyone'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('me'),
+            child: const Text('Delete for me'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'me') {
+      await _storage.deleteLocal(widget.peerPersonalId, msg.id);
+    } else if (choice == 'everyone') {
+      final error = await _sendControl('delete', msg);
+      if (error != null) {
+        _showSnack(error);
+        return;
+      }
+      await _storage.updateMessage(
+          widget.peerPersonalId, msg.id, (m) => m.copyWith(deleted: true));
+    }
+  }
+
+  Future<void> _forward(ChatMessage msg) async {
+    final peers = <String>{
+      ..._storage.getSummaries().map((c) => c.peerId),
+      ..._contacts.getAll().map((c) => c.personalId),
+    }.where((id) => id != widget.myPersonalId).toList();
+    if (peers.isEmpty) {
+      _showSnack('No chats to forward to yet.');
+      return;
+    }
+    final target = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('Forward to…', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+            ),
+            for (final id in peers)
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: AppTheme.avatarColorFor(id).withValues(alpha: 0.16),
+                  child: Text(
+                    _contacts.avatarLabelFor(id),
+                    style: TextStyle(color: AppTheme.avatarColorFor(id), fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ),
+                title: Text(_contacts.displayNameFor(id)),
+                subtitle: Text('ID $id'),
+                onTap: () => Navigator.of(sheetContext).pop(id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (target == null) return;
+    final copy = ChatMessage(
+      id: _uuid.v4(),
+      fromId: widget.myPersonalId,
+      toId: target,
+      text: msg.text,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      attachmentUrl: msg.attachmentUrl,
+      attachmentName: msg.attachmentName,
+      attachmentMime: msg.attachmentMime,
+      attachmentSize: msg.attachmentSize,
+      attachmentKey: msg.attachmentKey,
+      attachmentNonce: msg.attachmentNonce,
+      forwarded: true,
+    );
+    final result = await SecureMessaging.sendWithResult(copy);
+    if (result.error != null) {
+      _showSnack(result.error!);
+      return;
+    }
+    await _storage.addMessage(
+      copy.copyWith(status: result.delivered ? 'delivered' : 'sent'),
+      myPersonalId: widget.myPersonalId,
+    );
+    _showSnack('Forwarded to ${_contacts.displayNameFor(target)}');
+  }
+
+  /// Long press on a message: reactions on top, actions below (like WhatsApp).
+  Future<void> _showMessageActions(ChatMessage msg) async {
+    if (msg.id.startsWith('call-')) {
+      await _confirmDelete(msg);
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    final mine = msg.reactions[widget.myPersonalId];
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!msg.deleted)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (final e in _quickReactions)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(24),
+                        onTap: () => Navigator.of(sheetContext).pop('react:$e'),
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: mine == e ? AppTheme.emerald.withValues(alpha: 0.2) : null,
+                          ),
+                          child: Text(e, style: const TextStyle(fontSize: 26)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            if (!msg.deleted)
+              ListTile(
+                leading: const Icon(Icons.reply_rounded),
+                title: const Text('Reply'),
+                onTap: () => Navigator.of(sheetContext).pop('reply'),
+              ),
+            if (!msg.deleted && msg.text.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy'),
+                onTap: () => Navigator.of(sheetContext).pop('copy'),
+              ),
+            if (!msg.deleted)
+              ListTile(
+                leading: const Icon(Icons.forward_rounded),
+                title: const Text('Forward'),
+                onTap: () => Navigator.of(sheetContext).pop('forward'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+              title: const Text('Delete', style: TextStyle(color: Colors.redAccent)),
+              onTap: () => Navigator.of(sheetContext).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action.startsWith('react:')) {
+      await _react(msg, action.substring(6));
+    } else if (action == 'reply') {
+      _startReply(msg);
+    } else if (action == 'copy') {
+      await Clipboard.setData(ClipboardData(text: msg.text));
+      _showSnack('Message copied');
+    } else if (action == 'forward') {
+      await _forward(msg);
+    } else if (action == 'delete') {
+      await _confirmDelete(msg);
+    }
+  }
+
+  /// "online", "typing…" or "last seen today at 09:41" for the header.
+  String? _presenceLine() {
+    if (_peerTyping) return 'typing…';
+    if (_peerOnline == true) return 'online';
+    final seen = _peerLastSeenMs;
+    if (seen == null) return null;
+    final dt = DateTime.fromMillisecondsSinceEpoch(seen);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(dt.year, dt.month, dt.day);
+    final time = _formatTime(seen);
+    if (day == today) return 'last seen today at $time';
+    if (day == today.subtract(const Duration(days: 1))) return 'last seen yesterday at $time';
+    return 'last seen ${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
   }
 
   String _guessMimeType(String fileName) {
@@ -230,9 +582,13 @@ class _ChatScreenState extends State<ChatScreen> {
         attachmentSize: bytes.length,
         attachmentKey: encrypted.keyB64,
         attachmentNonce: encrypted.nonceB64,
+        replyToId: _replyTo?.id,
+        replyToText: _replyTo == null ? null : _quoteText(_replyTo!),
+        replyToFromId: _replyTo?.fromId,
       );
 
-      final error = await SecureMessaging.send(msg);
+      final result = await SecureMessaging.sendWithResult(msg);
+      final error = result.error;
       if (error != null) {
         if (caption.isNotEmpty && _inputController.text.isEmpty) {
           _inputController.text = caption;
@@ -242,7 +598,11 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       // Keep the picture we just sent in memory so it shows instantly.
       _attachmentCache[msg.id] = Future.value(bytes);
-      await _storage.addMessage(msg, myPersonalId: widget.myPersonalId);
+      if (mounted) setState(() => _replyTo = null);
+      await _storage.addMessage(
+        msg.copyWith(status: result.delivered ? 'delivered' : 'sent'),
+        myPersonalId: widget.myPersonalId,
+      );
     } catch (e) {
       _showSnack('Could not send file: $e');
     } finally {
@@ -715,6 +1075,225 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _buildReplyBar(bool isDark) {
+    final reply = _replyTo!;
+    return Container(
+      color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
+          borderRadius: BorderRadius.circular(10),
+          border: const Border(left: BorderSide(color: AppTheme.emerald, width: 4)),
+        ),
+        padding: const EdgeInsets.fromLTRB(10, 6, 0, 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _nameFor(reply.fromId),
+                    style: const TextStyle(color: AppTheme.emerald, fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _quoteText(reply),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Cancel reply',
+              icon: const Icon(Icons.close_rounded, size: 20),
+              onPressed: () => setState(() => _replyTo = null),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTicks(ChatMessage msg, bool isDark, Color metaColor) {
+    final status = msg.status;
+    if (status == 'sent') {
+      return Icon(Icons.done_rounded, size: 15, color: metaColor);
+    }
+    if (status == 'read') {
+      return const Icon(Icons.done_all_rounded, size: 15, color: Color(0xFF53BDEB));
+    }
+    // 'delivered', or older messages saved before receipts existed.
+    return Icon(Icons.done_all_rounded, size: 15, color: metaColor);
+  }
+
+  Widget _buildMessage(ChatMessage msg, {required bool isDark}) {
+    final isMe = msg.fromId == widget.myPersonalId;
+    final bubbleColor = isMe
+        ? (isDark ? AppTheme.darkOutgoingBubble : AppTheme.lightOutgoingBubble)
+        : (isDark ? AppTheme.darkIncomingBubble : AppTheme.lightIncomingBubble);
+    final textColor = isDark ? const Color(0xFFE9EDEF) : const Color(0xFF111B21);
+    final metaColor = isDark ? const Color(0xFF8696A0) : const Color(0xFF667781);
+
+    final bubble = Container(
+      margin: EdgeInsets.only(top: 3, bottom: msg.reactions.isEmpty ? 3 : 0),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+      decoration: BoxDecoration(
+        color: bubbleColor,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(16),
+          topRight: const Radius.circular(16),
+          bottomLeft: Radius.circular(isMe ? 16 : 4),
+          bottomRight: Radius.circular(isMe ? 4 : 16),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.16 : 0.05),
+            blurRadius: 3,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (msg.forwarded && !msg.deleted)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.forward_rounded, size: 14, color: metaColor),
+                  const SizedBox(width: 3),
+                  Text('Forwarded', style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: metaColor)),
+                ],
+              ),
+            ),
+          if (msg.hasReply)
+            Container(
+              margin: const EdgeInsets.only(bottom: 5),
+              padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.06),
+                borderRadius: BorderRadius.circular(8),
+                border: const Border(left: BorderSide(color: AppTheme.emerald, width: 3)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _nameFor(msg.replyToFromId ?? ''),
+                    style: const TextStyle(color: AppTheme.emerald, fontWeight: FontWeight.w600, fontSize: 12.5),
+                  ),
+                  Text(
+                    msg.replyToText ?? '',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: textColor.withValues(alpha: 0.8), fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          if (msg.deleted)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: Text(
+                isMe ? '🚫 You deleted this message' : '🚫 This message was deleted',
+                style: TextStyle(color: metaColor, fontSize: 14.5, fontStyle: FontStyle.italic),
+              ),
+            ),
+          if (!msg.deleted && msg.hasAttachment)
+            _buildAttachmentContent(msg, isDark: isDark, textColor: textColor, metaColor: metaColor),
+          if (!msg.deleted && msg.text.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: Text(
+                msg.text,
+                style: TextStyle(color: textColor, fontSize: 15, height: 1.35),
+              ),
+            ),
+          const SizedBox(height: 3),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_formatTime(msg.timestampMs), style: TextStyle(fontSize: 11, color: metaColor)),
+              if (isMe && !msg.deleted) ...[
+                const SizedBox(width: 4),
+                _buildTicks(msg, isDark, metaColor),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+
+    // Reactions sit under the bubble, like WhatsApp.
+    Widget content = bubble;
+    if (msg.reactions.isNotEmpty) {
+      final counts = <String, int>{};
+      for (final e in msg.reactions.values) {
+        counts[e] = (counts[e] ?? 0) + 1;
+      }
+      content = Column(
+        crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bubble,
+          Transform.translate(
+            offset: const Offset(0, -4),
+            child: GestureDetector(
+              onTap: () => _showMessageActions(msg),
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isDark ? AppTheme.darkElevated : Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
+                ),
+                child: Text(
+                  counts.entries.map((e) => e.value > 1 ? '${e.key}${e.value}' : e.key).join(' '),
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final canReply = !msg.deleted && !msg.id.startsWith('call-');
+    return Dismissible(
+      key: ValueKey('swipe-${msg.id}'),
+      direction: canReply ? DismissDirection.startToEnd : DismissDirection.none,
+      dismissThresholds: const {DismissDirection.startToEnd: 0.25},
+      confirmDismiss: (_) async {
+        _startReply(msg);
+        return false; // only a gesture: the message stays
+      },
+      background: const Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: EdgeInsets.only(left: 8),
+          child: Icon(Icons.reply_rounded, color: AppTheme.emerald),
+        ),
+      ),
+      child: GestureDetector(
+        onLongPress: () => _showMessageActions(msg),
+        child: Align(
+          alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+          child: content,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -756,11 +1335,16 @@ class _ChatScreenState extends State<ChatScreen> {
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   Text(
-                    hasSavedContact
-                        ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
-                        : '🔒 End-to-end encrypted',
+                    _presenceLine() ??
+                        (hasSavedContact
+                            ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
+                            : '🔒 End-to-end encrypted'),
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                      color: _peerTyping
+                          ? AppTheme.emerald
+                          : theme.colorScheme.onSurfaceVariant,
+                      fontStyle: _peerTyping ? FontStyle.italic : null,
                     ),
                   ),
                 ],
@@ -876,94 +1460,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
-                      final isMe = msg.fromId == widget.myPersonalId;
-                      final bubbleColor = isMe
-                          ? (isDark
-                              ? AppTheme.darkOutgoingBubble
-                              : AppTheme.lightOutgoingBubble)
-                          : (isDark
-                              ? AppTheme.darkIncomingBubble
-                              : AppTheme.lightIncomingBubble);
-                      final textColor = isDark
-                          ? const Color(0xFFE9EDEF)
-                          : const Color(0xFF111B21);
-                      final metaColor = isDark
-                          ? const Color(0xFF8696A0)
-                          : const Color(0xFF667781);
-
-                      return Align(
-                        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 3),
-                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.of(context).size.width * 0.78,
-                          ),
-                          decoration: BoxDecoration(
-                            color: bubbleColor,
-                            borderRadius: BorderRadius.only(
-                              topLeft: const Radius.circular(16),
-                              topRight: const Radius.circular(16),
-                              bottomLeft: Radius.circular(isMe ? 16 : 4),
-                              bottomRight: Radius.circular(isMe ? 4 : 16),
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: isDark ? 0.16 : 0.05),
-                                blurRadius: 3,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if (msg.hasAttachment)
-                                _buildAttachmentContent(
-                                  msg,
-                                  isDark: isDark,
-                                  textColor: textColor,
-                                  metaColor: metaColor,
-                                ),
-                              if (msg.text.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                                  child: SelectableText(
-                                    msg.text,
-                                    style: TextStyle(
-                                      color: textColor,
-                                      fontSize: 15,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(height: 3),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    _formatTime(msg.timestampMs),
-                                    style: TextStyle(fontSize: 11, color: metaColor),
-                                  ),
-                                  if (isMe) ...[
-                                    const SizedBox(width: 4),
-                                    Icon(
-                                      Icons.done_all_rounded,
-                                      size: 14,
-                                      color: isDark
-                                          ? const Color(0xFF53BDEB)
-                                          : AppTheme.emerald,
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
+                      return _buildMessage(msg, isDark: isDark);
                     },
                   ),
           ),
+          if (_replyTo != null) _buildReplyBar(isDark),
           SafeArea(
             top: false,
             child: Container(
@@ -997,6 +1498,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       minLines: 1,
                       maxLines: 4,
                       onSubmitted: (_) => _sendMessage(),
+                      onChanged: _onInputChanged,
                       decoration: InputDecoration(
                         hintText: 'Message',
                         fillColor: isDark ? AppTheme.darkElevated : Colors.white,

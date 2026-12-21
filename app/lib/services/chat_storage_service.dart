@@ -16,6 +16,17 @@ class ChatMessage {
     this.attachmentSize,
     this.attachmentKey,
     this.attachmentNonce,
+    this.status,
+    this.replyToId,
+    this.replyToText,
+    this.replyToFromId,
+    this.reactions = const {},
+    this.deleted = false,
+    this.forwarded = false,
+    this.readAcked = false,
+    this.kind,
+    this.targetId,
+    this.value,
   });
 
   final String id;
@@ -32,6 +43,66 @@ class ChatMessage {
   /// Stored only on this device; the server only has the encrypted file.
   final String? attachmentKey;
   final String? attachmentNonce;
+
+  /// My own messages: 'sent' (server has it), 'delivered' (reached their
+  /// device) or 'read' (they opened the chat). Null for incoming messages and
+  /// for messages saved before receipts existed.
+  final String? status;
+
+  /// The message this one replies to (a copy of its text for the quote).
+  final String? replyToId;
+  final String? replyToText;
+  final String? replyToFromId;
+
+  /// Emoji reactions, by the Personal ID that reacted.
+  final Map<String, String> reactions;
+
+  /// "This message was deleted" (deleted for everyone by its sender).
+  final bool deleted;
+  final bool forwarded;
+
+  /// Incoming messages: a read receipt was already sent for it.
+  final bool readAcked;
+
+  /// Control messages that change another message instead of showing:
+  /// 'reaction' (value = emoji, empty to remove) or 'delete'. Never stored.
+  final String? kind;
+  final String? targetId;
+  final String? value;
+
+  bool get isControl => kind != null;
+  bool get hasReply => replyToId != null && replyToId!.isNotEmpty;
+
+  ChatMessage copyWith({
+    String? status,
+    Map<String, String>? reactions,
+    bool? deleted,
+    bool? readAcked,
+    String? text,
+  }) {
+    final isDeleted = deleted ?? this.deleted;
+    return ChatMessage(
+      id: id,
+      fromId: fromId,
+      toId: toId,
+      text: isDeleted ? '' : (text ?? this.text),
+      timestampMs: timestampMs,
+      attachmentUrl: isDeleted ? null : attachmentUrl,
+      attachmentName: isDeleted ? null : attachmentName,
+      attachmentMime: isDeleted ? null : attachmentMime,
+      attachmentSize: isDeleted ? null : attachmentSize,
+      attachmentKey: isDeleted ? null : attachmentKey,
+      attachmentNonce: isDeleted ? null : attachmentNonce,
+      status: status ?? this.status,
+      replyToId: isDeleted ? null : replyToId,
+      replyToText: isDeleted ? null : replyToText,
+      replyToFromId: isDeleted ? null : replyToFromId,
+      reactions: isDeleted ? const {} : (reactions ?? this.reactions),
+      deleted: isDeleted,
+      forwarded: forwarded,
+      readAcked: readAcked ?? this.readAcked,
+    );
+  }
 
   bool get isEncryptedAttachment =>
       hasAttachment && attachmentKey != null && attachmentNonce != null;
@@ -52,6 +123,7 @@ class ChatMessage {
   }
 
   String get previewText {
+    if (deleted) return '🚫 This message was deleted';
     if (text.trim().isNotEmpty) return text;
     if (isImageAttachment) return '📷 Photo';
     if (hasAttachment) return '📎 ${attachmentName ?? 'File'}';
@@ -70,6 +142,14 @@ class ChatMessage {
         if (attachmentSize != null) 'attachmentSize': attachmentSize,
         if (attachmentKey != null) 'attachmentKey': attachmentKey,
         if (attachmentNonce != null) 'attachmentNonce': attachmentNonce,
+        if (status != null) 'status': status,
+        if (replyToId != null) 'replyToId': replyToId,
+        if (replyToText != null) 'replyToText': replyToText,
+        if (replyToFromId != null) 'replyToFromId': replyToFromId,
+        if (reactions.isNotEmpty) 'reactions': reactions,
+        if (deleted) 'deleted': true,
+        if (forwarded) 'forwarded': true,
+        if (readAcked) 'readAcked': true,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
@@ -86,6 +166,17 @@ class ChatMessage {
       attachmentSize: (json['attachmentSize'] as num?)?.toInt(),
       attachmentKey: json['attachmentKey']?.toString(),
       attachmentNonce: json['attachmentNonce']?.toString(),
+      status: json['status']?.toString(),
+      replyToId: json['replyToId']?.toString(),
+      replyToText: json['replyToText']?.toString(),
+      replyToFromId: json['replyToFromId']?.toString(),
+      reactions: json['reactions'] is Map
+          ? Map<String, dynamic>.from(json['reactions'] as Map)
+              .map((k, v) => MapEntry(k, '$v'))
+          : const {},
+      deleted: json['deleted'] == true,
+      forwarded: json['forwarded'] == true,
+      readAcked: json['readAcked'] == true,
     );
   }
 }
@@ -200,6 +291,12 @@ class ChatStorageService {
     final peerId = isIncoming ? message.fromId : message.toId;
     if (peerId.isEmpty) return false;
 
+    // Reactions and "delete for everyone" change an earlier message.
+    if (message.isControl) {
+      await _applyControl(peerId, message);
+      return false;
+    }
+
     final list = _conversations.putIfAbsent(peerId, () => <ChatMessage>[]);
     if (list.any((m) => m.id == message.id)) {
       return false;
@@ -217,6 +314,93 @@ class ChatStorageService {
     await _persist();
     changes.value++;
     return true;
+  }
+
+  Future<void> _applyControl(String peerId, ChatMessage control) async {
+    final target = control.targetId;
+    if (target == null || target.isEmpty) return;
+    switch (control.kind) {
+      case 'reaction':
+        await updateMessage(peerId, target, (m) {
+          final r = Map<String, String>.from(m.reactions);
+          final emoji = control.value ?? '';
+          if (emoji.isEmpty) {
+            r.remove(control.fromId);
+          } else {
+            r[control.fromId] = emoji;
+          }
+          return m.copyWith(reactions: r);
+        });
+      case 'delete':
+        // Only the sender of a message can delete it for everyone.
+        await updateMessage(peerId, target,
+            (m) => m.fromId == control.fromId ? m.copyWith(deleted: true) : m);
+    }
+  }
+
+  /// Changes one message of the chat with [peerId]. Returns false if not found.
+  Future<bool> updateMessage(
+    String peerId,
+    String messageId,
+    ChatMessage Function(ChatMessage) change,
+  ) async {
+    await ensureLoaded();
+    final list = _conversations[peerId];
+    if (list == null) return false;
+    final i = list.indexWhere((m) => m.id == messageId);
+    if (i < 0) return false;
+    list[i] = change(list[i]);
+    await _persist();
+    changes.value++;
+    return true;
+  }
+
+  /// Receipts from [peerId] for my messages: 'delivered' or 'read'.
+  /// A status never goes back ('read' stays 'read').
+  Future<void> applyReceipt(String peerId, List<String> ids, String type) async {
+    await ensureLoaded();
+    final list = _conversations[peerId];
+    if (list == null || ids.isEmpty) return;
+    const rank = {'sent': 1, 'delivered': 2, 'read': 3};
+    var changed = false;
+    for (var i = 0; i < list.length; i++) {
+      final m = list[i];
+      if (!ids.contains(m.id)) continue;
+      if ((rank[type] ?? 0) > (rank[m.status] ?? 0)) {
+        list[i] = m.copyWith(status: type);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    await _persist();
+    changes.value++;
+  }
+
+  /// Incoming messages from [peerId] that have no read receipt yet; marks
+  /// them as acknowledged and returns their ids.
+  Future<List<String>> takeUnackedIncoming(String peerId) async {
+    await ensureLoaded();
+    final list = _conversations[peerId];
+    if (list == null) return const [];
+    final ids = <String>[];
+    for (var i = 0; i < list.length; i++) {
+      final m = list[i];
+      if (m.fromId != peerId || m.readAcked || m.id.startsWith('call-')) continue;
+      ids.add(m.id);
+      list[i] = m.copyWith(readAcked: true);
+    }
+    if (ids.isNotEmpty) await _persist();
+    return ids;
+  }
+
+  /// "Delete for me": removes the message from this device only.
+  Future<void> deleteLocal(String peerId, String messageId) async {
+    await ensureLoaded();
+    final list = _conversations[peerId];
+    if (list == null) return;
+    list.removeWhere((m) => m.id == messageId);
+    await _persist();
+    changes.value++;
   }
 
   Future<void> markRead(String peerId) async {
