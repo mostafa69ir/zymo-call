@@ -3,7 +3,7 @@
   "short_name": "Zymo Call",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#0B141A",
+  "background_color": "#0C1517",
   "theme_color": "#0E8C89",
   "description": "Modern P2P Messaging, Voice & Video Calling on call.zymoweb.com",
   "orientation": "portrait-primary",
