@@ -587,8 +587,8 @@ class _ChatScreenState extends State<ChatScreen> {
         replyToFromId: _replyTo?.fromId,
       );
 
-      final result = await SecureMessaging.sendWithResult(msg);
-      final error = result.error;
+      final sent = await SecureMessaging.sendWithResult(msg);
+      final error = sent.error;
       if (error != null) {
         if (caption.isNotEmpty && _inputController.text.isEmpty) {
           _inputController.text = caption;
@@ -600,7 +600,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _attachmentCache[msg.id] = Future.value(bytes);
       if (mounted) setState(() => _replyTo = null);
       await _storage.addMessage(
-        msg.copyWith(status: result.delivered ? 'delivered' : 'sent'),
+        msg.copyWith(status: sent.delivered ? 'delivered' : 'sent'),
         myPersonalId: widget.myPersonalId,
       );
     } catch (e) {
