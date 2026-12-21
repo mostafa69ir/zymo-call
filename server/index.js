@@ -739,6 +739,32 @@ function getLiveSocket(socketId) {
   return targetSocket && targetSocket.connected ? targetSocket : null;
 }
 
+// Every live connection registered as this Personal ID (several browser tabs,
+// the installed web app and a reconnecting socket can overlap).
+function liveSocketsFor(personalId) {
+  const out = [];
+  if (!personalId) return out;
+  for (const s of io.sockets.sockets.values()) {
+    if (s.connected && s.data.personalId === personalId) out.push(s);
+  }
+  return out;
+}
+
+// The connection to use for a user: the one that registered last if it is
+// still live, otherwise any other live connection of the same ID. Before,
+// when the newest connection dropped, the user counted as offline even with
+// another tab still open, so messages stopped arriving until a page reload.
+function getUserSocket(profile) {
+  if (!profile) return null;
+  const primary = getLiveSocket(profile.socketId);
+  if (primary) return primary;
+  const others = liveSocketsFor(profile.personalId);
+  if (others.length === 0) return null;
+  const s = others[others.length - 1];
+  profile.socketId = s.id;
+  return s;
+}
+
 function removeSocketFromCurrentRoom(socket) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
@@ -1016,10 +1042,11 @@ io.on('connection', (socket) => {
       if (typeof ack === 'function') ack({ ok: false, error: 'RECIPIENT_NOT_UPGRADED' });
       return;
     }
-    const targetSocket = getLiveSocket(targetProfile.socketId);
+    // Every open tab / window of the recipient gets the message.
+    const targetSockets = liveSocketsFor(toId);
 
-    if (targetSocket) {
-      targetSocket.emit('new-message', msg);
+    if (targetSockets.length > 0) {
+      for (const ts of targetSockets) ts.emit('new-message', msg);
       if (typeof ack === 'function') ack({ ok: true, delivered: true, id });
       return;
     }
@@ -1125,7 +1152,7 @@ io.on('connection', (socket) => {
     pendingCalls.set(roomId, pendingEntry);
     callRooms.set(roomId, { callerId, targetId, createdAt: Date.now() });
 
-    const targetSocket = getLiveSocket(targetProfile.socketId);
+    const targetSocket = getUserSocket(targetProfile);
     if (targetSocket) {
       console.log(`[Call] ${callerId} -> ${targetId} (${callType}, room=${roomId}) via live Socket.io`);
       targetSocket.emit('incoming-call', {
@@ -1163,7 +1190,7 @@ io.on('connection', (socket) => {
           const stillPending = pendingCalls.get(roomId);
           if (!stillPending) return;
           const latestProfile = users.get(targetId);
-          if (!latestProfile || getLiveSocket(latestProfile.socketId)) return;
+          if (!latestProfile || getUserSocket(latestProfile)) return;
           if (!latestProfile.webPushSubscription) return;
           await sendCallWakeupPush(
             { webPushSubscription: latestProfile.webPushSubscription },
@@ -1206,7 +1233,7 @@ io.on('connection', (socket) => {
     const callType = String((pending && pending.callType) || payload.callType || 'video');
 
     const callerProfile = users.get(callerId);
-    const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
+    const callerSocket = callerProfile ? getUserSocket(callerProfile) : null;
     if (callerSocket) {
       callerSocket.emit('call-accepted', {
         callerId,
@@ -1233,7 +1260,7 @@ io.on('connection', (socket) => {
     const reason = String(payload.reason || 'declined').slice(0, 40);
 
     const callerProfile = users.get(callerId);
-    const callerSocket = callerProfile ? getLiveSocket(callerProfile.socketId) : null;
+    const callerSocket = callerProfile ? getUserSocket(callerProfile) : null;
     if (callerSocket) {
       callerSocket.emit('call-rejected', {
         callerId,
@@ -1261,7 +1288,7 @@ io.on('connection', (socket) => {
     const targetProfile = users.get(targetId);
     if (!targetProfile) return;
 
-    const targetSocket = getLiveSocket(targetProfile.socketId);
+    const targetSocket = getUserSocket(targetProfile);
     if (targetSocket) {
       targetSocket.emit('call-cancelled', {
         callerId,
@@ -1434,8 +1461,9 @@ io.on('connection', (socket) => {
     if (personalId) {
       const profile = users.get(personalId);
       if (profile && profile.socketId === socket.id) {
-        profile.socketId = null;
-        console.log(`[Users] ID ${personalId} went offline (push tokens retained)`);
+        const other = liveSocketsFor(personalId).find((s) => s.id !== socket.id);
+        profile.socketId = other ? other.id : null;
+        if (!other) console.log(`[Users] ID ${personalId} went offline (push tokens retained)`);
       }
     }
   });
