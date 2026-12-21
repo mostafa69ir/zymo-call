@@ -24,12 +24,16 @@ class ChatScreen extends StatefulWidget {
     required this.peerPersonalId,
     required this.onStartCall,
     this.embedded = false,
+    this.onBack,
   });
 
   final String myPersonalId;
   final String peerPersonalId;
   final void Function(String targetId, {required bool isVideo}) onStartCall;
   final bool embedded;
+
+  /// Embedded next to the side rail without the list: back arrow to the list.
+  final VoidCallback? onBack;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -48,6 +52,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// The peer's new security code, when it changed and waits for review.
   String? _pendingPeerKey;
+
+  /// Search inside this chat (magnifier in the header), like WhatsApp.
+  bool _searching = false;
+  String _searchQuery = '';
 
   /// The message the next one replies to (swipe right or "Reply").
   ChatMessage? _replyTo;
@@ -1182,7 +1190,7 @@ class _ChatScreenState extends State<ChatScreen> {
       !msg.text.contains('\n') &&
       msg.text.length <= 40;
 
-  Widget _buildMessage(ChatMessage msg, {required bool isDark}) {
+  Widget _buildMessage(ChatMessage msg, {required bool isDark, bool firstInGroup = true}) {
     final isMe = msg.fromId == widget.myPersonalId;
     final bubbleColor = isMe
         ? (isDark ? AppTheme.darkOutgoingBubble : AppTheme.lightOutgoingBubble)
@@ -1191,16 +1199,19 @@ class _ChatScreenState extends State<ChatScreen> {
     final metaColor = isDark ? const Color(0xFF8A9DA0) : const Color(0xFF5F7173);
 
     final bubble = Container(
-      margin: EdgeInsets.only(top: 3, bottom: msg.reactions.isEmpty ? 3 : 0),
+      // Messages in a row from the same person sit closer together.
+      margin: EdgeInsets.only(top: firstInGroup ? 6 : 1, bottom: msg.reactions.isEmpty ? 1 : 0),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
       decoration: BoxDecoration(
         color: bubbleColor,
+        // The first message of a run gets a sharp top corner on the
+        // sender's side (the "tail").
         borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(16),
-          topRight: const Radius.circular(16),
-          bottomLeft: Radius.circular(isMe ? 16 : 4),
-          bottomRight: Radius.circular(isMe ? 4 : 16),
+          topLeft: Radius.circular(!isMe && firstInGroup ? 3 : 12),
+          topRight: Radius.circular(isMe && firstInGroup ? 3 : 12),
+          bottomLeft: const Radius.circular(12),
+          bottomRight: const Radius.circular(12),
         ),
         boxShadow: [
           BoxShadow(
@@ -1375,7 +1386,11 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final messages = _storage.messagesFor(widget.peerPersonalId);
+    final all = _storage.messagesFor(widget.peerPersonalId);
+    final query = _searchQuery.trim().toLowerCase();
+    final messages = _searching && query.isNotEmpty
+        ? all.where((m) => !m.deleted && m.previewText.toLowerCase().contains(query)).toList()
+        : all;
     final avatarColor = AppTheme.avatarColorFor(widget.peerPersonalId);
     final chatBg = isDark ? AppTheme.darkChatBg : AppTheme.lightChatBg;
     final hasSavedContact = _contacts.hasContact(widget.peerPersonalId);
@@ -1385,9 +1400,28 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: chatBg,
       appBar: AppBar(
         automaticallyImplyLeading: !widget.embedded,
-        titleSpacing: widget.embedded ? 16 : 0,
+        leading: widget.onBack == null
+            ? null
+            : IconButton(
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: widget.onBack,
+              ),
+        titleSpacing: widget.embedded && widget.onBack == null ? 16 : 0,
         backgroundColor: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
-        title: Row(
+        title: _searching
+            ? TextField(
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Search…',
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                ),
+                onChanged: (v) => setState(() => _searchQuery = v),
+              )
+            : Row(
           children: [
             CircleAvatar(
               radius: 19,
@@ -1429,7 +1463,18 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ],
         ),
-        actions: [
+        actions: _searching
+            ? [
+                IconButton(
+                  tooltip: 'Close search',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => setState(() {
+                    _searching = false;
+                    _searchQuery = '';
+                  }),
+                ),
+              ]
+            : [
           // A changed security code stays visible as a warning; otherwise it
           // lives in the menu, so the header has room for "last seen …".
           if (_pendingPeerKey != null)
@@ -1453,6 +1498,11 @@ class _ChatScreenState extends State<ChatScreen> {
               if (!widget.embedded) Navigator.of(context).pop();
               widget.onStartCall(widget.peerPersonalId, isVideo: false);
             },
+          ),
+          IconButton(
+            tooltip: 'Search',
+            icon: const Icon(Icons.search_rounded),
+            onPressed: () => setState(() => _searching = true),
           ),
           PopupMenuButton<String>(
             tooltip: 'More',
@@ -1522,14 +1572,16 @@ class _ChatScreenState extends State<ChatScreen> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Say hello to $displayName',
+                            _searching ? 'No messages found' : 'Say hello to $displayName',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Send a message, photo, or file below, or start a call above.',
+                            _searching
+                                ? 'Try another word.'
+                                : 'Send a message, photo, or file below, or start a call above.',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
@@ -1545,10 +1597,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
-                      final bubble = _buildMessage(msg, isDark: isDark);
+                      final prev = index > 0 ? messages[index - 1] : null;
+                      final firstInGroup = prev == null ||
+                          prev.fromId != msg.fromId ||
+                          !_sameDay(prev.timestampMs, msg.timestampMs);
+                      final bubble = _buildMessage(msg, isDark: isDark, firstInGroup: firstInGroup);
                       // A day label ("Today", "Yesterday", "Monday", a date)
                       // before the first message of each day, like WhatsApp.
-                      final prev = index > 0 ? messages[index - 1] : null;
                       if (prev != null && _sameDay(prev.timestampMs, msg.timestampMs)) {
                         return bubble;
                       }
@@ -1580,7 +1635,9 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                           )
                         : Icon(
-                            Icons.attach_file_rounded,
+                            MediaQuery.of(context).size.width >= 600
+                                ? Icons.add_rounded
+                                : Icons.attach_file_rounded,
                             color: isDark
                                 ? AppTheme.darkSecondaryText
                                 : AppTheme.lightSecondaryText,
