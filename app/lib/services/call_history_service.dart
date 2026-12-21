@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_storage_service.dart';
+
 class CallLogEntry {
   const CallLogEntry({
     required this.id,
@@ -105,6 +107,22 @@ class CallHistoryService {
     }
     await _persist();
     changes.value++;
+
+    // A missed incoming call also shows in the chat with that person, like
+    // WhatsApp ("📞 Missed voice call 09:01"), and counts as unread there.
+    if (missed && !isOutgoing) {
+      await ChatStorageService.instance.addMessage(
+        ChatMessage(
+          id: 'call-$id',
+          fromId: peerId.trim(),
+          toId: '',
+          text: isVideo ? '📹 Missed video call' : '📞 Missed voice call',
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+        // Only used to tell incoming from outgoing: this one is incoming.
+        myPersonalId: '',
+      );
+    }
   }
 
   Future<void> clearAll() async {
