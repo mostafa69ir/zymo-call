@@ -188,6 +188,9 @@ class ConversationSummary {
     required this.lastTimestampMs,
     required this.unreadCount,
     required this.lastFromId,
+    this.lastStatus,
+    this.pinned = false,
+    this.favorite = false,
   });
 
   final String peerId;
@@ -195,6 +198,9 @@ class ConversationSummary {
   final int lastTimestampMs;
   final int unreadCount;
   final String lastFromId;
+  final String? lastStatus;
+  final bool pinned;
+  final bool favorite;
 }
 
 /// Persists direct & in-call chat history locally per peer Personal ID.
@@ -205,6 +211,13 @@ class ChatStorageService {
 
   static const String _storageKey = 'zymo_chat_history_v1';
   static const String _unreadKey = 'zymo_chat_unread_v1';
+  static const String _pinsKey = 'zymo_chat_pins_v1';
+  static const String _favoritesKey = 'zymo_chat_favorites_v1';
+
+  /// Pinned chats (at the top of the list) and favourites (the Favourites
+  /// filter), like WhatsApp. Kept on this device only.
+  final List<String> _pinned = [];
+  final Set<String> _favorites = {};
   static const int _maxMessagesPerPeer = 250;
 
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
@@ -232,6 +245,13 @@ class ChatStorageService {
           _conversations[entry.key] = list;
         }
       }
+
+      _pinned
+        ..clear()
+        ..addAll(prefs.getStringList(_pinsKey) ?? const []);
+      _favorites
+        ..clear()
+        ..addAll(prefs.getStringList(_favoritesKey) ?? const []);
 
       final rawUnread = prefs.getString(_unreadKey);
       if (rawUnread != null && rawUnread.isNotEmpty) {
@@ -275,10 +295,18 @@ class ChatStorageService {
           lastTimestampMs: last.timestampMs,
           unreadCount: _unreadCounts[entry.key] ?? 0,
           lastFromId: last.fromId,
+          lastStatus: last.status,
+          pinned: _pinned.contains(entry.key),
+          favorite: _favorites.contains(entry.key),
         ),
       );
     }
-    summaries.sort((a, b) => b.lastTimestampMs.compareTo(a.lastTimestampMs));
+    // Pinned chats first (in pin order), then the newest.
+    summaries.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned) return _pinned.indexOf(a.peerId).compareTo(_pinned.indexOf(b.peerId));
+      return b.lastTimestampMs.compareTo(a.lastTimestampMs);
+    });
     return summaries;
   }
 
@@ -399,6 +427,57 @@ class ChatStorageService {
     final list = _conversations[peerId];
     if (list == null) return;
     list.removeWhere((m) => m.id == messageId);
+    await _persist();
+    changes.value++;
+  }
+
+  bool isPinned(String peerId) => _pinned.contains(peerId);
+  bool isFavorite(String peerId) => _favorites.contains(peerId);
+
+  /// Pins or unpins a chat. Like WhatsApp, at most 3 chats can be pinned;
+  /// returns false when that limit stops it.
+  Future<bool> setPinned(String peerId, bool pinned) async {
+    await ensureLoaded();
+    if (pinned) {
+      if (_pinned.contains(peerId)) return true;
+      if (_pinned.length >= 3) return false;
+      _pinned.insert(0, peerId);
+    } else {
+      _pinned.remove(peerId);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_pinsKey, _pinned);
+    changes.value++;
+    return true;
+  }
+
+  Future<void> setFavorite(String peerId, bool favorite) async {
+    await ensureLoaded();
+    favorite ? _favorites.add(peerId) : _favorites.remove(peerId);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_favoritesKey, _favorites.toList());
+    changes.value++;
+  }
+
+  /// Marks a chat unread again ("Mark as unread").
+  Future<void> markUnread(String peerId) async {
+    await ensureLoaded();
+    if ((_unreadCounts[peerId] ?? 0) > 0) return;
+    _unreadCounts[peerId] = 1;
+    await _persist();
+    changes.value++;
+  }
+
+  /// "Delete chat": removes the whole conversation from this device.
+  Future<void> deleteConversation(String peerId) async {
+    await ensureLoaded();
+    _conversations.remove(peerId);
+    _unreadCounts.remove(peerId);
+    _pinned.remove(peerId);
+    _favorites.remove(peerId);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_pinsKey, _pinned);
+    await prefs.setStringList(_favoritesKey, _favorites.toList());
     await _persist();
     changes.value++;
   }
