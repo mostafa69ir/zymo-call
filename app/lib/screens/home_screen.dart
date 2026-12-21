@@ -691,7 +691,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: FilledButton.icon(
                             onPressed: () => runAction(_openChat),
                             style: FilledButton.styleFrom(
-                              backgroundColor: AppTheme.whatsappGreen,
+                              backgroundColor: AppTheme.brandAccent,
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(vertical: 13),
                               shape: RoundedRectangleBorder(
@@ -874,7 +874,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 FilledButton(
                   style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.whatsappGreen,
+                    backgroundColor: AppTheme.brandAccent,
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () async {
@@ -930,14 +930,14 @@ class _HomeScreenState extends State<HomeScreen> {
           icon: Icon(
             isVideo ? Icons.videocam_rounded : Icons.call_rounded,
             size: 40,
-            color: AppTheme.whatsappGreen,
+            color: AppTheme.brandAccent,
           ),
           title: Text('${isVideo ? 'Video' : 'Voice'} Calling $targetLabel'),
           content: const Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(height: 8),
-              CircularProgressIndicator(color: AppTheme.whatsappGreen),
+              CircularProgressIndicator(color: AppTheme.brandAccent),
               SizedBox(height: 16),
               Text('Ringing...', textAlign: TextAlign.center),
             ],
@@ -1023,7 +1023,7 @@ class _HomeScreenState extends State<HomeScreen> {
           icon: Icon(
             isVideo ? Icons.video_call_rounded : Icons.phone_in_talk_rounded,
             size: 42,
-            color: AppTheme.whatsappGreen,
+            color: AppTheme.brandAccent,
           ),
           title: Text('Incoming ${isVideo ? 'Video' : 'Voice'} Call'),
           content: Text(
@@ -1059,7 +1059,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.whatsappGreen,
+                backgroundColor: AppTheme.brandAccent,
                 foregroundColor: Colors.white,
               ),
               onPressed: () {
@@ -1183,7 +1183,7 @@ class _HomeScreenState extends State<HomeScreen> {
             margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: AppTheme.whatsappGreen.withValues(alpha: isDark ? 0.14 : 0.10),
+              color: AppTheme.brandAccent.withValues(alpha: isDark ? 0.14 : 0.10),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
@@ -1259,7 +1259,7 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: ListTile(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              tileColor: AppTheme.whatsappGreen.withValues(alpha: 0.14),
+              tileColor: AppTheme.brandAccent.withValues(alpha: 0.14),
               leading: const Icon(Icons.link_rounded, color: AppTheme.emerald),
               title: Text('Join Invite Room ${widget.initialRoomId}'),
               trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
@@ -1316,7 +1316,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: isSelected
                             ? (isDark
                                 ? AppTheme.darkElevated
-                                : const Color(0xFFF0F2F5))
+                                : const Color(0xFFEEF3F4))
                             : Colors.transparent,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
@@ -1360,7 +1360,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                         style: TextStyle(
                                           fontSize: 12,
                                           color: conv.unreadCount > 0
-                                              ? AppTheme.whatsappGreen
+                                              ? AppTheme.brandAccent
                                               : secondaryColor,
                                           fontWeight: conv.unreadCount > 0
                                               ? FontWeight.w600
@@ -1405,7 +1405,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                             vertical: 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: AppTheme.whatsappGreen,
+                                            color: AppTheme.brandAccent,
                                             borderRadius: BorderRadius.circular(12),
                                           ),
                                           alignment: Alignment.center,
@@ -1480,7 +1480,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final arrowIcon = log.isOutgoing
             ? Icons.call_made_rounded
             : Icons.call_received_rounded;
-        final arrowColor = log.missed ? Colors.redAccent : AppTheme.whatsappGreen;
+        final arrowColor = log.missed ? Colors.redAccent : AppTheme.brandAccent;
 
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -1518,7 +1518,7 @@ class _HomeScreenState extends State<HomeScreen> {
             tooltip: log.isVideo ? 'Video Call' : 'Voice Call',
             icon: Icon(
               log.isVideo ? Icons.videocam_outlined : Icons.call_outlined,
-              color: AppTheme.whatsappGreen,
+              color: AppTheme.brandAccent,
             ),
             onPressed: () => _startCallTo(log.peerId, isVideo: log.isVideo),
           ),
@@ -1613,7 +1613,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: 'Voice Call',
                             icon: const Icon(
                               Icons.call_outlined,
-                              color: AppTheme.whatsappGreen,
+                              color: AppTheme.brandAccent,
                               size: 21,
                             ),
                             onPressed: () =>
@@ -1623,7 +1623,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: 'Video Call',
                             icon: const Icon(
                               Icons.videocam_outlined,
-                              color: AppTheme.whatsappGreen,
+                              color: AppTheme.brandAccent,
                               size: 21,
                             ),
                             onPressed: () =>
@@ -1685,7 +1685,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: _isRegistered ? AppTheme.whatsappGreen : Colors.amber,
+                  color: _isRegistered ? AppTheme.brandAccent : Colors.amber,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -1698,7 +1698,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           trailing: IconButton(
             tooltip: 'Copy Personal ID',
-            icon: const Icon(Icons.copy_rounded, color: AppTheme.whatsappGreen),
+            icon: const Icon(Icons.copy_rounded, color: AppTheme.brandAccent),
             onPressed: _copyPersonalId,
           ),
           onTap: _copyPersonalId,
@@ -1740,7 +1740,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _webPushActive
                   ? Icons.notifications_active_outlined
                   : Icons.notifications_outlined,
-              color: _webPushActive ? AppTheme.whatsappGreen : secondaryColor,
+              color: _webPushActive ? AppTheme.brandAccent : secondaryColor,
             ),
             title: const Text('Background Call Alerts'),
             subtitle: Text(
@@ -1880,7 +1880,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                     decoration: BoxDecoration(
-                      color: AppTheme.whatsappGreen.withValues(alpha: 0.14),
+                      color: AppTheme.brandAccent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(24),
                     ),
                     child: Row(
@@ -1968,7 +1968,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 width: 8,
                 height: 8,
                 decoration: BoxDecoration(
-                  color: _isRegistered ? AppTheme.whatsappGreen : Colors.amber,
+                  color: _isRegistered ? AppTheme.brandAccent : Colors.amber,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -2043,13 +2043,13 @@ class _HomeScreenState extends State<HomeScreen> {
             NavigationDestination(
               icon: Badge(
                 isLabelVisible: totalUnread > 0,
-                backgroundColor: AppTheme.whatsappGreen,
+                backgroundColor: AppTheme.brandAccent,
                 label: Text('$totalUnread'),
                 child: const Icon(Icons.chat_outlined),
               ),
               selectedIcon: Badge(
                 isLabelVisible: totalUnread > 0,
-                backgroundColor: AppTheme.whatsappGreen,
+                backgroundColor: AppTheme.brandAccent,
                 label: Text('$totalUnread'),
                 child: const Icon(Icons.chat_rounded),
               ),

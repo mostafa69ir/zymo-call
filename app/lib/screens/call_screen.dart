@@ -1030,7 +1030,7 @@ class _CallScreenState extends State<CallScreen> {
 
   Widget _buildCameraOffMainView() {
     return Container(
-      color: const Color(0xFF0B141A),
+      color: const Color(0xFF0C1517),
       child: const Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1067,7 +1067,7 @@ class _CallScreenState extends State<CallScreen> {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF0B141A), Color(0xFF073B30)],
+          colors: [Color(0xFF0C1517), Color(0xFF073B30)],
         ),
       ),
       child: Center(

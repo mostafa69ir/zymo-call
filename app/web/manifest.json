@@ -4,7 +4,7 @@
   "start_url": ".",
   "display": "standalone",
   "background_color": "#0B141A",
-  "theme_color": "#00A884",
+  "theme_color": "#0E8C89",
   "description": "Modern P2P Messaging, Voice & Video Calling on call.zymoweb.com",
   "orientation": "portrait-primary",
   "prefer_related_applications": false,
