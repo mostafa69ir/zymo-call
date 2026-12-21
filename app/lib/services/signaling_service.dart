@@ -73,6 +73,8 @@ class SignalingService {
 
   int _connectErrors = 0;
 
+  Timer? _reconnectWatchdog;
+
   bool get isConnected => _socket?.connected ?? false;
   String? get currentRoomId => _currentRoomId;
   String? get registeredPersonalId => _registeredPersonalId;
@@ -112,6 +114,23 @@ class SignalingService {
     _socket!.onDisconnect((reason) {
       debugPrint('[Signaling] Disconnected: $reason');
       onDisconnected?.call();
+      // A server restart (deploy) can end the connection in a way the
+      // library does not retry by itself ("io server disconnect").
+      if ('$reason' == 'io server disconnect') {
+        Future.delayed(const Duration(seconds: 2), () => _socket?.connect());
+      }
+    });
+
+    // Safety net: if the connection stays down (for example the server was
+    // restarted while this page was open), try again every 10 s instead of
+    // staying on "Connecting..." until the page is reloaded.
+    _reconnectWatchdog?.cancel();
+    _reconnectWatchdog = Timer.periodic(const Duration(seconds: 10), (_) {
+      final socket = _socket;
+      if (socket != null && !socket.connected) {
+        debugPrint('[Signaling] Still disconnected: connecting again');
+        socket.connect();
+      }
     });
 
     _socket!.onConnectError((error) {
@@ -378,6 +397,7 @@ class SignalingService {
       }
     } catch (_) {}
     _registeredPersonalId = null;
+    _reconnectWatchdog?.cancel();
     final socket = _socket;
     _socket = null;
     try {
