@@ -12,6 +12,7 @@ import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/keep_alive_service.dart';
+import '../services/pip_service.dart';
 import '../services/ringtone_service.dart';
 import '../services/signaling_service.dart';
 import '../services/secure_messaging.dart';
@@ -275,6 +276,11 @@ class _CallScreenState extends State<CallScreen> {
     };
 
     _webrtc.onRemoteStreamChanged = () {
+      // Web: let the browser float the other person's video when the app is left.
+      if (kIsWeb && widget.isVideoCall) {
+        Future.delayed(const Duration(milliseconds: 800),
+            () => PipService.arm(_webrtc.remoteRenderer.srcObject?.id));
+      }
       if (!mounted) return;
       setState(() {});
     };
@@ -567,6 +573,7 @@ class _CallScreenState extends State<CallScreen> {
     if (_isCleaningUp) return;
     _isCleaningUp = true;
     KeepAliveService.stopCall();
+    if (kIsWeb) PipService.stop();
     _disconnectCloseTimer?.cancel();
     _durationTimer?.cancel();
     _hideControlsTimer?.cancel();
@@ -964,6 +971,21 @@ class _CallScreenState extends State<CallScreen> {
                               onPressed: () async {
                                 await _webrtc.toggleSpeakerphone();
                                 if (mounted) setState(() {});
+                              },
+                            ),
+                          if (kIsWeb && widget.isVideoCall && PipService.isSupported)
+                            _ControlButton(
+                              icon: Icons.picture_in_picture_alt_rounded,
+                              tooltip: 'Floating video',
+                              active: true,
+                              onPressed: () {
+                                final ok = PipService.start(_webrtc.remoteRenderer.srcObject?.id);
+                                if (!ok && mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                                    content: Text('Floating video starts once the other person\'s video is showing.'),
+                                    behavior: SnackBarBehavior.floating,
+                                  ));
+                                }
                               },
                             ),
                           if (widget.peerPersonalId != null)
