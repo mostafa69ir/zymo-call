@@ -20,6 +20,9 @@ const {
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
+// Profile photos: outside public/ so a deploy (which replaces public/) keeps them.
+const AVATARS_DIR = path.join(__dirname, 'avatars');
+const MAX_AVATAR_BYTES = 400 * 1024;
 const USERS_DB_PATH = path.join(__dirname, 'users.json');
 const OFFLINE_MSGS_PATH = path.join(__dirname, 'offline_messages.json');
 const MAX_PEERS_PER_ROOM = 2;
@@ -47,6 +50,7 @@ const INLINE_UPLOAD_EXTENSIONS = new Set([
 ]);
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(AVATARS_DIR, { recursive: true });
 
 // ---------------------------------------------------------------------------
 // Security helpers
@@ -196,6 +200,16 @@ const B64_32_BYTES_REGEX = /^[A-Za-z0-9+/]{43}=$/; // base64 of exactly 32 bytes
 const MAX_ENVELOPE_CIPHERTEXT_B64 = 24000; // ~18 KB of encrypted text + file metadata
 
 /** X25519 public key: base64, exactly 32 bytes. */
+// Profile name / about: plain text, no control characters, trimmed to `max`.
+function cleanProfileText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, max);
+}
+
+function avatarPath(personalId, ext) {
+  return path.join(AVATARS_DIR, `${personalId}.${ext}`);
+}
+
 function isValidIdentityKey(key) {
   return typeof key === 'string' && B64_32_BYTES_REGEX.test(key);
 }
@@ -289,6 +303,9 @@ function loadUsersFromDisk() {
             webPushSubscription: profile.webPushSubscription || null,
             platform: profile.platform || 'unknown',
             lastSeenMs: Number(profile.lastSeenMs) || null,
+            displayName: cleanProfileText(profile.displayName, 25),
+            about: cleanProfileText(profile.about, 140),
+            avatarVersion: Number(profile.avatarVersion) || null,
             updatedAt: profile.updatedAt || Date.now(),
           });
         }
@@ -319,6 +336,9 @@ function schedulePersistUsers() {
           webPushSubscription: profile.webPushSubscription,
           platform: profile.platform,
           lastSeenMs: profile.lastSeenMs || null,
+          displayName: profile.displayName || '',
+          about: profile.about || '',
+          avatarVersion: profile.avatarVersion || null,
           updatedAt: profile.updatedAt,
         };
       }
@@ -518,6 +538,63 @@ app.get('/api/webrtc/ice-servers', (_req, res) => {
 });
 
 // Chat photo/file upload endpoint (base64 JSON, up to 10 MB, no extra npm deps)
+// Profile photo: set (PNG or JPEG, at most 400 KB) or remove ({ remove: true }).
+// Profile photos and names are public to anyone who knows the ID, like WhatsApp's default.
+app.post('/api/profile/avatar', (req, res) => {
+  try {
+    const personalId = String(req.get('x-zymo-personal-id') || '').trim();
+    const deviceId = String(req.get('x-zymo-device-id') || '').trim();
+    if (!isAuthenticated(personalId, deviceId)) {
+      return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED' });
+    }
+    if (!rateLimit(`avatar:user:${personalId}`, 20, 60 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+    }
+    const profile = users.get(personalId);
+    for (const ext of ['png', 'jpg']) {
+      try { fs.unlinkSync(avatarPath(personalId, ext)); } catch (_) {}
+    }
+    if (req.body && req.body.remove === true) {
+      profile.avatarVersion = null;
+      schedulePersistUsers();
+      return res.json({ ok: true, avatarVersion: null });
+    }
+    const buffer = Buffer.from(String((req.body && req.body.base64Data) || ''), 'base64');
+    if (buffer.length < 8 || buffer.length > MAX_AVATAR_BYTES) {
+      return res.status(413).json({ ok: false, error: 'BAD_SIZE' });
+    }
+    const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    if (!isPng && !isJpeg) {
+      return res.status(415).json({ ok: false, error: 'NOT_AN_IMAGE' });
+    }
+    fs.writeFileSync(avatarPath(personalId, isPng ? 'png' : 'jpg'), buffer);
+    profile.avatarVersion = Date.now();
+    schedulePersistUsers();
+    return res.json({ ok: true, avatarVersion: profile.avatarVersion });
+  } catch (err) {
+    console.error('[Profile] Avatar upload failed:', err.message);
+    return res.status(500).json({ ok: false, error: 'UPLOAD_FAILED' });
+  }
+});
+
+app.get('/api/profile/avatar/:id', (req, res) => {
+  const personalId = String(req.params.id || '');
+  if (!PERSONAL_ID_REGEX.test(personalId)) return res.status(404).end();
+  for (const [ext, type] of [['png', 'image/png'], ['jpg', 'image/jpeg']]) {
+    const file = avatarPath(personalId, ext);
+    if (fs.existsSync(file)) {
+      res.setHeader('Content-Type', type);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      // URLs carry ?v=<version>, so a new photo gets a new URL.
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return res.sendFile(file);
+    }
+  }
+  return res.status(404).end();
+});
+
 app.post('/api/chat/upload', (req, res) => {
   try {
     // Only registered users (Personal ID + matching device ID) may upload.
@@ -936,6 +1013,9 @@ io.on('connection', (socket) => {
           : base.webPushSubscription || null,
       platform: payload.platform || base.platform || 'unknown',
       lastSeenMs: base.lastSeenMs || null,
+      displayName: base.displayName || '',
+      about: base.about || '',
+      avatarVersion: base.avatarVersion || null,
       updatedAt: Date.now(),
     };
 
@@ -970,6 +1050,45 @@ io.on('connection', (socket) => {
       for (const r of receipts) socket.emit('receipt', r);
     }
     notifyPresence(personalId);
+  });
+
+  // Own profile name and "about".
+  socket.on('set-profile', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const personalId = String(socket.data.personalId || '').trim();
+    const profile = personalId && users.get(personalId);
+    if (!profile) return ack({ ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`profile:user:${personalId}`, 30, 60 * 60 * 1000)) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    profile.displayName = cleanProfileText(payload && payload.name, 25);
+    profile.about = cleanProfileText(payload && payload.about, 140);
+    schedulePersistUsers();
+    ack({ ok: true, name: profile.displayName, about: profile.about });
+  });
+
+  // Public profiles (name, about, photo version) of up to 100 IDs.
+  socket.on('get-profiles', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    if (!socket.data.personalId) return ack({ ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`profiles:sock:${socket.id}`, 120, 60 * 1000)) {
+      return ack({ ok: false, error: 'RATE_LIMITED' });
+    }
+    const ids = (Array.isArray(payload && payload.ids) ? payload.ids : [])
+      .map((id) => String(id))
+      .filter((id) => PERSONAL_ID_REGEX.test(id))
+      .slice(0, 100);
+    const profiles = {};
+    for (const id of ids) {
+      const p = users.get(id);
+      if (!p) continue;
+      profiles[id] = {
+        name: p.displayName || '',
+        about: p.about || '',
+        avatarVersion: p.avatarVersion || null,
+      };
+    }
+    ack({ ok: true, profiles });
   });
 
   // "Typing…": relayed to every open connection of the other ID, never stored.

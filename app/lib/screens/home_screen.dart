@@ -15,6 +15,7 @@ import '../services/e2ee_service.dart';
 import '../services/keep_alive_service.dart';
 import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
+import '../services/profile_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/recovery_service.dart';
 import '../services/secure_messaging.dart';
@@ -25,8 +26,10 @@ import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recovery_code_dialog.dart';
+import '../widgets/zymo_avatar.dart';
 import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
+import 'profile_screen.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
 
@@ -107,6 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _chatStorage.changes.addListener(_refresh);
     _contacts.changes.addListener(_refresh);
+    ProfileService.instance.changes.addListener(_refresh);
     _callHistory.changes.addListener(_refresh);
     _recovery.changes.addListener(_loadRecoveryCode);
     _loadRecoveryCode();
@@ -474,6 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _chatStorage.changes.removeListener(_refresh);
     _contacts.changes.removeListener(_refresh);
+    ProfileService.instance.changes.removeListener(_refresh);
     _callHistory.changes.removeListener(_refresh);
     _recovery.changes.removeListener(_loadRecoveryCode);
     _incomingRingTimeout?.cancel();
@@ -765,19 +770,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         itemCount: contacts.length,
                         itemBuilder: (context, index) {
                           final c = contacts[index];
-                          final color = AppTheme.avatarColorFor(c.personalId);
                           return ListTile(
                             contentPadding: EdgeInsets.zero,
-                            leading: CircleAvatar(
-                              backgroundColor: color.withValues(alpha: 0.16),
-                              child: Text(
-                                _contacts.avatarLabelFor(c.personalId),
-                                style: TextStyle(
-                                  color: color,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
+                            leading: ZymoAvatar(personalId: c.personalId),
                             title: Text(c.name,
                                 style: const TextStyle(fontWeight: FontWeight.w600)),
                             subtitle: Text('ID ${c.personalId}'),
@@ -1370,7 +1365,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
                     final conv = filtered[index];
-                    final avatarColor = AppTheme.avatarColorFor(conv.peerId);
                     final displayName = _contacts.displayNameFor(conv.peerId);
                     final isSelected =
                         _isWideLayout && _selectedDesktopChatPeerId == conv.peerId;
@@ -1392,18 +1386,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         child: Row(
                           children: [
-                            CircleAvatar(
-                              radius: 25,
-                              backgroundColor: avatarColor.withValues(alpha: 0.18),
-                              child: Text(
-                                _contacts.avatarLabelFor(conv.peerId),
-                                style: TextStyle(
-                                  color: avatarColor,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                              ),
-                            ),
+                            ZymoAvatar(personalId: conv.peerId, radius: 25),
                             const SizedBox(width: 14),
                             Expanded(
                               child: Column(
@@ -1626,7 +1609,6 @@ class _HomeScreenState extends State<HomeScreen> {
       itemCount: logs.length,
       itemBuilder: (context, index) {
         final log = logs[index];
-        final avatarColor = AppTheme.avatarColorFor(log.peerId);
         final displayName = _contacts.displayNameFor(log.peerId);
         final arrowIcon = log.isOutgoing
             ? Icons.call_made_rounded
@@ -1635,18 +1617,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
         return ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          leading: CircleAvatar(
-            radius: 24,
-            backgroundColor: avatarColor.withValues(alpha: 0.18),
-            child: Text(
-              _contacts.avatarLabelFor(log.peerId),
-              style: TextStyle(
-                color: avatarColor,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-              ),
-            ),
-          ),
+          leading: ZymoAvatar(personalId: log.peerId, radius: 24),
           title: Text(
             displayName,
             style: TextStyle(
@@ -1728,24 +1699,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
                     final contact = filtered[index];
-                    final avatarColor = AppTheme.avatarColorFor(contact.personalId);
                     return ListTile(
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 4,
                       ),
-                      leading: CircleAvatar(
-                        radius: 24,
-                        backgroundColor: avatarColor.withValues(alpha: 0.18),
-                        child: Text(
-                          _contacts.avatarLabelFor(contact.personalId),
-                          style: TextStyle(
-                            color: avatarColor,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                      ),
+                      leading: ZymoAvatar(personalId: contact.personalId, radius: 24),
                       title: Text(
                         contact.name,
                         style: const TextStyle(
@@ -1818,42 +1777,57 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
-        // Profile / Personal ID row (WhatsApp Settings style)
-        ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-          leading: const ZymoLogo(size: 54),
-          title: Text(
-            'ID ${widget.personalId}',
-            style: const TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 2,
+        // Profile row: photo, name, "about" and ID; tap to edit (like WhatsApp).
+        Builder(builder: (context) {
+          final me = ProfileService.instance.profileOf(widget.personalId);
+          final myName = ProfileService.instance.nameOf(widget.personalId);
+          final about = (me?.about ?? '').trim();
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            leading: ZymoAvatar(personalId: widget.personalId, radius: 28),
+            title: Text(
+              myName ?? 'Add your name',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w600,
+                color: myName == null ? AppTheme.brandAccent : null,
+              ),
             ),
-          ),
-          subtitle: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: _isRegistered ? AppTheme.brandAccent : Colors.amber,
-                  shape: BoxShape.circle,
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (about.isNotEmpty)
+                  Text(about, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: secondaryColor)),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _isRegistered ? AppTheme.brandAccent : Colors.amber,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _isRegistered ? 'ID ${widget.personalId} • Online' : 'ID ${widget.personalId} • Connecting...',
+                      style: TextStyle(color: secondaryColor),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                _isRegistered ? 'Online • Tap to copy Personal ID' : 'Connecting...',
-                style: TextStyle(color: secondaryColor),
-              ),
-            ],
-          ),
-          trailing: IconButton(
-            tooltip: 'Copy Personal ID',
-            icon: const Icon(Icons.copy_rounded, color: AppTheme.brandAccent),
-            onPressed: _copyPersonalId,
-          ),
-          onTap: _copyPersonalId,
-        ),
+              ],
+            ),
+            trailing: IconButton(
+              tooltip: 'Copy Personal ID',
+              icon: const Icon(Icons.copy_rounded, color: AppTheme.brandAccent),
+              onPressed: _copyPersonalId,
+            ),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => ProfileScreen(personalId: widget.personalId)),
+            ),
+          );
+        }),
         const Divider(),
         ListTile(
           leading: Icon(
