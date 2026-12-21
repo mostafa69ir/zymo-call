@@ -566,7 +566,10 @@ class _HomeScreenState extends State<HomeScreen> {
   bool get _showRail => MediaQuery.of(context).size.width >= 600;
 
   void _openChat(String peerId) {
-    if (_isWideLayout) {
+    // Any window with the side rail keeps it: the chat opens beside it (next
+    // to the list when wide, in place of the list when narrower).
+    if (_showRail) {
+      if (_navIndex != 0) _navIndex = 0;
       setState(() => _selectedDesktopChatPeerId = peerId);
       _chatStorage.markRead(peerId);
       return;
@@ -2292,8 +2295,23 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           VerticalDivider(width: 1, thickness: 1, color: borderColor),
-          // Medium window: rail + list only; the chat opens over it.
-          if (!_isWideLayout) Expanded(child: _buildLeftPane(isDark)),
+          // Medium window: rail + list, or rail + the open chat (with a back
+          // arrow to the list).
+          if (!_isWideLayout)
+            Expanded(
+              child: _selectedDesktopChatPeerId != null && _navIndex == 0
+                  ? ChatScreen(
+                      key: ValueKey('medium-$_selectedDesktopChatPeerId'),
+                      myPersonalId: widget.personalId,
+                      peerPersonalId: _selectedDesktopChatPeerId!,
+                      embedded: true,
+                      onBack: () => setState(() => _selectedDesktopChatPeerId = null),
+                      onStartCall: (targetId, {required bool isVideo}) {
+                        _startCallTo(targetId, isVideo: isVideo);
+                      },
+                    )
+                  : _buildLeftPane(isDark),
+            ),
           if (_isWideLayout)
             SizedBox(
               width: 400,

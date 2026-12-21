@@ -24,12 +24,16 @@ class ChatScreen extends StatefulWidget {
     required this.peerPersonalId,
     required this.onStartCall,
     this.embedded = false,
+    this.onBack,
   });
 
   final String myPersonalId;
   final String peerPersonalId;
   final void Function(String targetId, {required bool isVideo}) onStartCall;
   final bool embedded;
+
+  /// Embedded next to the side rail without the list: back arrow to the list.
+  final VoidCallback? onBack;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -1396,7 +1400,14 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: chatBg,
       appBar: AppBar(
         automaticallyImplyLeading: !widget.embedded,
-        titleSpacing: widget.embedded ? 16 : 0,
+        leading: widget.onBack == null
+            ? null
+            : IconButton(
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: widget.onBack,
+              ),
+        titleSpacing: widget.embedded && widget.onBack == null ? 16 : 0,
         backgroundColor: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
         title: _searching
             ? TextField(
