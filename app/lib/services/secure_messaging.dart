@@ -177,6 +177,8 @@ class SecureMessaging {
             'sz': msg.attachmentSize,
             if (msg.attachmentKey != null) 'k': msg.attachmentKey,
             if (msg.attachmentNonce != null) 'n': msg.attachmentNonce,
+            if (msg.mediaKind != null) 'mk': msg.mediaKind,
+            if (msg.durationMs != null) 'd': msg.durationMs,
           },
       };
 
@@ -218,6 +220,12 @@ class SecureMessaging {
       attachmentSize: url == null ? null : (att?['sz'] as num?)?.toInt(),
       attachmentKey: url == null ? null : att?['k']?.toString(),
       attachmentNonce: url == null ? null : att?['n']?.toString(),
+      mediaKind: url == null
+          ? null
+          : (att?['mk'] == 'voice' || att?['mk'] == 'video_note')
+              ? att!['mk'].toString()
+              : null,
+      durationMs: url == null ? null : (att?['d'] as num?)?.toInt().clamp(0, 3600000).toInt(),
     );
   }
 }

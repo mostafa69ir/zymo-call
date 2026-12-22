@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:camera/camera.dart' show CameraPreview;
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -13,10 +15,14 @@ import '../services/contacts_service.dart';
 import '../services/e2ee_crypto.dart';
 import '../services/e2ee_service.dart';
 import '../services/file_saver_service.dart';
+import '../services/media/recorded_media.dart';
+import '../services/media/video_note_recorder.dart';
+import '../services/media/voice_recorder.dart';
 import '../services/secure_messaging.dart';
 import '../services/signaling_service.dart';
 import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/media_message_bubbles.dart';
 import '../widgets/zymo_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -77,11 +83,34 @@ class _ChatScreenState extends State<ChatScreen> {
 
   static const List<String> _quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
   static const int _maxUploadBytes = 10 * 1024 * 1024; // 10 MB
+  static const int _maxMediaBytes = 20 * 1024 * 1024; // voice / video messages
+  static const Duration _maxVoice = Duration(minutes: 10);
+  static const Duration _maxVideoNote = Duration(seconds: 60);
+
+  // Voice and video messages: hold the mic (or camera) button to record,
+  // release to send, slide left to cancel, slide up to lock. Tap to switch
+  // between voice and video, like WhatsApp.
+  bool _hasText = false;
+  bool _videoMode = false;
+  bool _recording = false;
+  bool _recStarting = false;
+  bool _recLocked = false;
+  bool _recAbort = false;
+  DateTime? _pressAt;
+  Offset? _pressOrigin;
+  double _slideX = 0;
+  Timer? _holdTimer;
+  Timer? _recTimer;
+  DateTime? _recStartedAt;
+  Duration _recElapsed = Duration.zero;
+  VoiceRecorder? _voiceRec;
+  VideoNoteRecorder? _videoRec;
 
   @override
   void initState() {
     super.initState();
     _storage.setActivePeer(widget.peerPersonalId);
+    _inputController.addListener(_onTextControllerChanged);
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
     ProfileService.instance.changes.addListener(_onMessagesChanged);
@@ -194,6 +223,11 @@ class _ChatScreenState extends State<ChatScreen> {
     _presenceSub?.cancel();
     _presenceTimer?.cancel();
     _peerTypingTimer?.cancel();
+    _holdTimer?.cancel();
+    _recTimer?.cancel();
+    _voiceRec?.cancel();
+    _videoRec?.cancel();
+    _inputController.removeListener(_onTextControllerChanged);
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -391,6 +425,8 @@ class _ChatScreenState extends State<ChatScreen> {
       attachmentSize: msg.attachmentSize,
       attachmentKey: msg.attachmentKey,
       attachmentNonce: msg.attachmentNonce,
+      mediaKind: msg.mediaKind,
+      durationMs: msg.durationMs,
       forwarded: true,
     );
     final result = await SecureMessaging.sendWithResult(copy);
@@ -515,7 +551,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _pickAndSendAttachment() async {
     if (_isUploading) return;
-
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
@@ -534,10 +569,24 @@ class _ChatScreenState extends State<ChatScreen> {
         _showSnack('File is too large. Maximum size is 10 MB.');
         return;
       }
+      await _uploadAndSend(bytes: bytes, name: file.name, mime: _guessMimeType(file.name));
+    } catch (e) {
+      _showSnack('Could not send file: $e');
+    }
+  }
 
-      setState(() => _isUploading = true);
-
-      final mimeType = _guessMimeType(file.name);
+  /// Encrypts [bytes] on this device, uploads the unreadable blob and sends
+  /// the message that holds its key. Used for files, voice and video messages.
+  Future<void> _uploadAndSend({
+    required Uint8List bytes,
+    required String name,
+    required String mime,
+    String? mediaKind,
+    int? durationMs,
+  }) async {
+    if (_isUploading) return;
+    setState(() => _isUploading = true);
+    try {
       // Encrypt on this device: the server only ever stores an unreadable .enc blob.
       final encrypted = await E2eeCrypto.encryptFile(bytes);
       final uploadUri = Uri.parse('${WebRtcConfig.signalingServerUrl}/api/chat/upload');
@@ -556,6 +605,10 @@ class _ChatScreenState extends State<ChatScreen> {
         _showSnack('This file type is not supported. Try a photo, video, audio, PDF or document.');
         return;
       }
+      if (response.statusCode == 413) {
+        _showSnack(mediaKind == null ? 'File is too large.' : 'This recording is too long to send.');
+        return;
+      }
       if (response.statusCode == 429) {
         _showSnack('Too many uploads. Please wait a few minutes.');
         return;
@@ -571,7 +624,8 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
 
-      final caption = _inputController.text.trim();
+      // Voice and video messages never take the typed text as a caption.
+      final caption = mediaKind == null ? _inputController.text.trim() : '';
       if (caption.isNotEmpty) {
         _inputController.clear();
       }
@@ -583,11 +637,13 @@ class _ChatScreenState extends State<ChatScreen> {
         text: caption,
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         attachmentUrl: json['url'].toString(),
-        attachmentName: file.name,
-        attachmentMime: mimeType,
+        attachmentName: name,
+        attachmentMime: mime,
         attachmentSize: bytes.length,
         attachmentKey: encrypted.keyB64,
         attachmentNonce: encrypted.nonceB64,
+        mediaKind: mediaKind,
+        durationMs: durationMs,
         replyToId: _replyTo?.id,
         replyToText: _replyTo == null ? null : _quoteText(_replyTo!),
         replyToFromId: _replyTo?.fromId,
@@ -602,7 +658,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _showSnack(error);
         return;
       }
-      // Keep the picture we just sent in memory so it shows instantly.
+      // Keep what we just sent in memory so it shows (or plays) instantly.
       _attachmentCache[msg.id] = Future.value(bytes);
       if (mounted) setState(() => _replyTo = null);
       await _storage.addMessage(
@@ -610,12 +666,369 @@ class _ChatScreenState extends State<ChatScreen> {
         myPersonalId: widget.myPersonalId,
       );
     } catch (e) {
-      _showSnack('Could not send file: $e');
+      _showSnack('Could not send: $e');
     } finally {
       if (mounted) {
         setState(() => _isUploading = false);
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice and video messages
+  // ---------------------------------------------------------------------------
+
+  void _onTextControllerChanged() {
+    final has = _inputController.text.trim().isNotEmpty;
+    if (has != _hasText && mounted) setState(() => _hasText = has);
+  }
+
+  void _onRecordPointerDown(PointerDownEvent e) {
+    if (_hasText || _isUploading || _recording) return;
+    _pressAt = DateTime.now();
+    _pressOrigin = e.position;
+    _slideX = 0;
+    // A short tap switches voice/video; only a hold records.
+    _holdTimer?.cancel();
+    _holdTimer = Timer(const Duration(milliseconds: 280), () {
+      if (_pressAt != null) _startRecording();
+    });
+  }
+
+  void _onRecordPointerMove(PointerMoveEvent e) {
+    if (!_recording || _recLocked || _pressOrigin == null) return;
+    final d = e.position - _pressOrigin!;
+    setState(() => _slideX = d.dx.clamp(-160.0, 0.0));
+    if (d.dx < -130) {
+      _cancelRecording();
+    } else if (d.dy < -80) {
+      HapticFeedback.mediumImpact();
+      setState(() {
+        _recLocked = true;
+        _slideX = 0;
+      });
+    }
+  }
+
+  void _onRecordPointerUp(PointerEvent e) {
+    final wasTap = _holdTimer?.isActive ?? false;
+    _holdTimer?.cancel();
+    _pressAt = null;
+    _pressOrigin = null;
+    if (wasTap) {
+      setState(() => _videoMode = !_videoMode);
+      _showSnack(_videoMode
+          ? 'Hold to record a video message, release to send'
+          : 'Hold to record a voice message, release to send');
+      return;
+    }
+    if (!_recording || _recLocked) return;
+    if (e is PointerCancelEvent) {
+      _cancelRecording();
+    } else {
+      _finishRecording();
+    }
+  }
+
+  Future<void> _startRecording() async {
+    if (_recording) return;
+    HapticFeedback.lightImpact();
+    _stopTyping();
+    setState(() {
+      _recording = true;
+      _recStarting = true;
+      _recAbort = false;
+      _recLocked = false;
+      _recElapsed = Duration.zero;
+    });
+    String? error;
+    try {
+      if (_videoMode) {
+        _videoRec = VideoNoteRecorder();
+        error = await _videoRec!.start();
+      } else {
+        _voiceRec = VoiceRecorder();
+        error = await _voiceRec!.start();
+      }
+    } catch (e) {
+      error = 'Could not start recording.';
+    }
+    if (!mounted) {
+      await _voiceRec?.cancel();
+      await _videoRec?.cancel();
+      return;
+    }
+    if (error != null) {
+      await _voiceRec?.cancel();
+      await _videoRec?.cancel();
+      _voiceRec = null;
+      _videoRec = null;
+      setState(() {
+        _recording = false;
+        _recStarting = false;
+      });
+      _showSnack(error);
+      return;
+    }
+    _recStarting = false;
+    // Released (or cancelled) while the microphone / camera was starting,
+    // for example while the permission question was open.
+    if (_recAbort || (_pressAt == null && !_recLocked)) {
+      await _cancelRecording(silent: true);
+      _showSnack('Hold to record, release to send');
+      return;
+    }
+    _recStartedAt = DateTime.now();
+    final max = _videoMode ? _maxVideoNote : _maxVoice;
+    _recTimer?.cancel();
+    _recTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!mounted || _recStartedAt == null) return;
+      final elapsed = DateTime.now().difference(_recStartedAt!);
+      setState(() => _recElapsed = elapsed);
+      if (elapsed >= max) _finishRecording();
+    });
+    setState(() {});
+  }
+
+  Future<void> _cancelRecording({bool silent = false}) async {
+    if (!_recording) return;
+    if (_recStarting) {
+      _recAbort = true;
+      return;
+    }
+    _recTimer?.cancel();
+    final voice = _voiceRec;
+    final video = _videoRec;
+    _voiceRec = null;
+    _videoRec = null;
+    _recStartedAt = null;
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _recLocked = false;
+        _slideX = 0;
+      });
+    }
+    if (!silent) HapticFeedback.selectionClick();
+    await voice?.cancel();
+    await video?.cancel();
+  }
+
+  Future<void> _finishRecording() async {
+    if (!_recording) return;
+    if (_recStarting) {
+      _recAbort = true;
+      return;
+    }
+    final elapsed = _recStartedAt == null ? Duration.zero : DateTime.now().difference(_recStartedAt!);
+    if (elapsed < const Duration(milliseconds: 800)) {
+      await _cancelRecording(silent: true);
+      _showSnack('Hold to record, release to send');
+      return;
+    }
+    _recTimer?.cancel();
+    final voice = _voiceRec;
+    final video = _videoRec;
+    _voiceRec = null;
+    _videoRec = null;
+    _recStartedAt = null;
+    setState(() {
+      _recording = false;
+      _recLocked = false;
+      _slideX = 0;
+    });
+    RecordedMedia? media;
+    try {
+      media = voice != null ? await voice.stop() : await video?.stop();
+    } catch (_) {
+      media = null;
+    }
+    if (media == null || media.bytes.isEmpty) {
+      _showSnack('Recording failed. Please try again.');
+      return;
+    }
+    if (media.bytes.length > _maxMediaBytes) {
+      _showSnack('This recording is too large to send.');
+      return;
+    }
+    await _uploadAndSend(
+      bytes: media.bytes,
+      name: media.fileName,
+      mime: media.mime,
+      mediaKind: voice != null ? 'voice' : 'video_note',
+      durationMs: media.durationMs,
+    );
+  }
+
+  Widget _buildRecordingStrip(bool isDark) {
+    final secondary = isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText;
+    final time = formatMediaDuration(_recElapsed);
+    final dot = Container(
+      width: 10,
+      height: 10,
+      decoration: BoxDecoration(
+        color: (_recElapsed.inMilliseconds ~/ 500).isEven ? Colors.redAccent : Colors.redAccent.withValues(alpha: 0.35),
+        shape: BoxShape.circle,
+      ),
+    );
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: isDark ? AppTheme.darkElevated : Colors.white,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Row(
+        children: [
+          if (_recLocked)
+            IconButton(
+              tooltip: 'Delete recording',
+              icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+              onPressed: () => _cancelRecording(),
+            )
+          else
+            const SizedBox(width: 10),
+          dot,
+          const SizedBox(width: 8),
+          Text(
+            _recStarting ? '0:00' : time,
+            style: const TextStyle(fontSize: 16, fontFeatures: [FontFeature.tabularFigures()]),
+          ),
+          const SizedBox(width: 8),
+          Icon(_videoMode ? Icons.videocam_rounded : Icons.mic_rounded, size: 18, color: secondary),
+          const Spacer(),
+          if (!_recLocked)
+            Transform.translate(
+              offset: Offset(_slideX, 0),
+              child: Opacity(
+                opacity: (1 + _slideX / 160).clamp(0.2, 1.0),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.chevron_left_rounded, color: secondary),
+                    Text('Slide to cancel', style: TextStyle(color: secondary)),
+                    const SizedBox(width: 10),
+                    Icon(Icons.lock_outline_rounded, size: 16, color: secondary),
+                    Icon(Icons.keyboard_arrow_up_rounded, size: 18, color: secondary),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSendOrRecordButton(bool isDark) {
+    final iconColor = isDark ? AppTheme.darkScaffold : Colors.white;
+    if (_hasText || (_recording && _recLocked)) {
+      return Material(
+        color: AppTheme.brandAccent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: _hasText ? _sendMessage : _finishRecording,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 46,
+            height: 46,
+            child: Icon(Icons.send_rounded, color: iconColor, size: 20),
+          ),
+        ),
+      );
+    }
+    // No Tooltip here: on phones a tooltip opens on long press, which is
+    // exactly the gesture that records.
+    return Semantics(
+      key: const ValueKey('record-button'),
+      button: true,
+      label: _videoMode
+          ? 'Hold to record a video message. Tap for voice.'
+          : 'Hold to record a voice message. Tap for video.',
+      child: Listener(
+        onPointerDown: _onRecordPointerDown,
+        onPointerMove: _onRecordPointerMove,
+        onPointerUp: _onRecordPointerUp,
+        onPointerCancel: _onRecordPointerUp,
+        child: AnimatedScale(
+          scale: _recording ? 1.3 : 1,
+          duration: const Duration(milliseconds: 150),
+          child: Material(
+            color: _recording ? Colors.redAccent : AppTheme.brandAccent,
+            shape: const CircleBorder(),
+            child: SizedBox(
+              width: 46,
+              height: 46,
+              child: Icon(
+                _videoMode ? Icons.videocam_rounded : Icons.mic_rounded,
+                color: iconColor,
+                size: 22,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The round camera preview while a video message is being recorded.
+  Widget _buildVideoNoteOverlay() {
+    final c = _videoRec?.controller;
+    final ready = (c != null && c.value.isInitialized) ? c : null;
+    const size = 260.0;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Container(
+          color: Colors.black.withValues(alpha: 0.55),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  ClipOval(
+                    child: Container(
+                      width: size,
+                      height: size,
+                      color: Colors.black,
+                      child: ready != null
+                          ? FittedBox(
+                              fit: BoxFit.cover,
+                              clipBehavior: Clip.hardEdge,
+                              child: SizedBox(
+                                width: size,
+                                // Phones in portrait get the camera picture upright (taller than wide).
+                                height: (!kIsWeb && MediaQuery.orientationOf(context) == Orientation.portrait)
+                                    ? size * ready.value.aspectRatio
+                                    : size / ready.value.aspectRatio,
+                                child: CameraPreview(ready),
+                              ),
+                            )
+                          : const Center(child: CircularProgressIndicator(color: Colors.white)),
+                    ),
+                  ),
+                  SizedBox.square(
+                    dimension: size + 8,
+                    child: CircularProgressIndicator(
+                      value: (_recElapsed.inMilliseconds / _maxVideoNote.inMilliseconds).clamp(0.0, 1.0),
+                      strokeWidth: 4,
+                      color: Colors.redAccent,
+                      backgroundColor: Colors.white24,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '${formatMediaDuration(_recElapsed)} / ${formatMediaDuration(_maxVideoNote)}',
+                style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// Decrypted attachments, kept in memory while the chat is open.
@@ -922,6 +1335,26 @@ class _ChatScreenState extends State<ChatScreen> {
     required Color textColor,
     required Color metaColor,
   }) {
+    if (msg.isVoice) {
+      return VoiceMessageBubble(
+        key: ValueKey('voice_${msg.id}'),
+        messageId: msg.id,
+        mime: msg.attachmentMime ?? 'audio/mp4',
+        durationMs: msg.durationMs,
+        load: () => _loadAttachment(msg),
+        textColor: textColor,
+        metaColor: metaColor,
+      );
+    }
+    if (msg.isVideoNote) {
+      return VideoNoteBubble(
+        key: ValueKey('vnote_${msg.id}'),
+        messageId: msg.id,
+        mime: msg.attachmentMime ?? 'video/mp4',
+        durationMs: msg.durationMs,
+        load: () => _loadAttachment(msg),
+      );
+    }
     final url = msg.attachmentUrl!;
     final name = msg.attachmentName ?? 'Attachment';
 
@@ -1539,7 +1972,10 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           Expanded(
-            child: messages.isEmpty
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: messages.isEmpty
                 ? Center(
                     child: Container(
                       margin: const EdgeInsets.all(24),
@@ -1599,6 +2035,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       );
                     },
                   ),
+                ),
+                if (_recording && _videoMode) _buildVideoNoteOverlay(),
+              ],
+            ),
           ),
           if (_replyTo != null) _buildReplyBar(isDark),
           SafeArea(
@@ -1608,75 +2048,63 @@ class _ChatScreenState extends State<ChatScreen> {
               color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
               child: Row(
                 children: [
-                  IconButton(
-                    tooltip: 'Attach photo or file (max 10 MB)',
-                    onPressed: _isUploading ? null : _pickAndSendAttachment,
-                    icon: _isUploading
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppTheme.brandAccent,
+                  if (_recording)
+                    Expanded(child: _buildRecordingStrip(isDark))
+                  else ...[
+                    IconButton(
+                      tooltip: 'Attach photo or file (max 10 MB)',
+                      onPressed: _isUploading ? null : _pickAndSendAttachment,
+                      icon: _isUploading
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppTheme.brandAccent,
+                              ),
+                            )
+                          : Icon(
+                              MediaQuery.of(context).size.width >= 600
+                                  ? Icons.add_rounded
+                                  : Icons.attach_file_rounded,
+                              color: isDark
+                                  ? AppTheme.darkSecondaryText
+                                  : AppTheme.lightSecondaryText,
                             ),
-                          )
-                        : Icon(
-                            MediaQuery.of(context).size.width >= 600
-                                ? Icons.add_rounded
-                                : Icons.attach_file_rounded,
-                            color: isDark
-                                ? AppTheme.darkSecondaryText
-                                : AppTheme.lightSecondaryText,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _inputController,
+                        textInputAction: TextInputAction.send,
+                        minLines: 1,
+                        maxLines: 4,
+                        onSubmitted: (_) => _sendMessage(),
+                        onChanged: _onInputChanged,
+                        decoration: InputDecoration(
+                          hintText: 'Message',
+                          fillColor: isDark ? AppTheme.darkElevated : Colors.white,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 12,
                           ),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _inputController,
-                      textInputAction: TextInputAction.send,
-                      minLines: 1,
-                      maxLines: 4,
-                      onSubmitted: (_) => _sendMessage(),
-                      onChanged: _onInputChanged,
-                      decoration: InputDecoration(
-                        hintText: 'Message',
-                        fillColor: isDark ? AppTheme.darkElevated : Colors.white,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: BorderSide.none,
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(24),
-                          borderSide: const BorderSide(color: AppTheme.emerald, width: 1.2),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(color: AppTheme.emerald, width: 1.2),
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                   const SizedBox(width: 8),
-                  Material(
-                    color: AppTheme.brandAccent,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      onTap: _sendMessage,
-                      customBorder: const CircleBorder(),
-                      child: SizedBox(
-                        width: 46,
-                        height: 46,
-                        child: Icon(
-                          Icons.send_rounded,
-                          color: isDark ? AppTheme.darkScaffold : Colors.white,
-                          size: 20,
-                        ),
-                      ),
-                    ),
-                  ),
+                  _buildSendOrRecordButton(isDark),
                 ],
               ),
             ),
