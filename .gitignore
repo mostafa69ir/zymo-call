@@ -33,3 +33,6 @@ app/pubspec.lock
 # OS
 .DS_Store
 Thumbs.db
+
+# Release APKs built by release-apk.ps1
+dist/
