@@ -93,8 +93,15 @@ if (-not $env:JAVA_HOME) {
   }
 }
 
-$certOut = (& $apksigner verify --print-certs $apk 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) { throw "apksigner says the signature is NOT valid:`n$certOut" }
+# Java prints harmless warnings on stderr; in Windows PowerShell 5 that would stop
+# the script while ErrorActionPreference is Stop, so relax it for this one call.
+$prevPref = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+  $certOut = (& $apksigner verify --print-certs $apk 2>&1 | ForEach-Object { "$_" } | Out-String)
+  $signerExit = $LASTEXITCODE
+} finally { $ErrorActionPreference = $prevPref }
+if ($signerExit -ne 0) { throw "apksigner says the signature is NOT valid:`n$certOut" }
 if ($certOut -match 'CN=Android Debug') { throw 'This APK is signed with the DEBUG key. Check android\key.properties.' }
 $cm = [regex]::Match($certOut, 'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})')
 if (-not $cm.Success) { throw "Could not read the certificate fingerprint:`n$certOut" }
