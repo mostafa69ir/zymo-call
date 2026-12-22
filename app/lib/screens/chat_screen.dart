@@ -15,6 +15,7 @@ import '../services/contacts_service.dart';
 import '../services/e2ee_crypto.dart';
 import '../services/e2ee_service.dart';
 import '../services/file_saver_service.dart';
+import '../services/link_preview_service.dart';
 import '../services/media/recorded_media.dart';
 import '../services/media/video_note_recorder.dart';
 import '../services/media/voice_recorder.dart';
@@ -23,6 +24,7 @@ import '../services/signaling_service.dart';
 import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/emoji_panel.dart';
+import '../widgets/link_widgets.dart';
 import '../widgets/media_message_bubbles.dart';
 import '../widgets/zymo_avatar.dart';
 
@@ -93,6 +95,13 @@ class _ChatScreenState extends State<ChatScreen> {
   // between voice and video, like WhatsApp.
   bool _hasText = false;
   bool _showEmoji = false;
+
+  // Link preview above the message box while a link is being typed.
+  String? _previewUrl; // link the preview belongs to
+  LinkPreviewData? _composerPreview;
+  bool _previewLoading = false;
+  String? _dismissedPreviewUrl;
+  Timer? _previewTimer;
   final FocusNode _inputFocus = FocusNode();
   bool _videoMode = false;
   bool _recording = false;
@@ -228,6 +237,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _peerTypingTimer?.cancel();
     _holdTimer?.cancel();
     _recTimer?.cancel();
+    _previewTimer?.cancel();
     _voiceRec?.cancel();
     _videoRec?.cancel();
     _inputController.removeListener(_onTextControllerChanged);
@@ -272,10 +282,21 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _inputController.text.trim();
     if (text.isEmpty) return;
 
+    // The preview goes with the message only if its link is still in it.
+    final preview = _composerPreview != null && text.contains(
+            _composerPreview!.url.replaceFirst(RegExp(r'^https://(?=www\.)'), ''))
+        ? _composerPreview
+        : null;
     _inputController.clear();
     _stopTyping();
     final reply = _replyTo;
-    setState(() => _replyTo = null);
+    setState(() {
+      _replyTo = null;
+      _composerPreview = null;
+      _previewUrl = null;
+      _previewLoading = false;
+      _dismissedPreviewUrl = null;
+    });
     final msg = ChatMessage(
       id: _uuid.v4(),
       fromId: widget.myPersonalId,
@@ -285,6 +306,7 @@ class _ChatScreenState extends State<ChatScreen> {
       replyToId: reply?.id,
       replyToText: reply == null ? null : _quoteText(reply),
       replyToFromId: reply?.fromId,
+      linkPreview: preview,
     );
 
     // Encrypted on this device; only the recipient can read it.
@@ -431,6 +453,7 @@ class _ChatScreenState extends State<ChatScreen> {
       attachmentNonce: msg.attachmentNonce,
       mediaKind: msg.mediaKind,
       durationMs: msg.durationMs,
+      linkPreview: msg.linkPreview,
       forwarded: true,
     );
     final result = await SecureMessaging.sendWithResult(copy);
@@ -685,6 +708,50 @@ class _ChatScreenState extends State<ChatScreen> {
   void _onTextControllerChanged() {
     final has = _inputController.text.trim().isNotEmpty;
     if (has != _hasText && mounted) setState(() => _hasText = has);
+    _updateLinkPreview();
+  }
+
+  /// Looks up a preview for the first link being typed (after a short pause).
+  void _updateLinkPreview() {
+    final url = LinkPreviewService.firstUrl(_inputController.text);
+    if (url == _previewUrl) return;
+    _previewTimer?.cancel();
+    if (url == null || url == _dismissedPreviewUrl) {
+      if (_previewUrl != null && mounted) {
+        setState(() {
+          _previewUrl = null;
+          _composerPreview = null;
+          _previewLoading = false;
+        });
+      }
+      return;
+    }
+    setState(() {
+      _previewUrl = url;
+      _composerPreview = null;
+      _previewLoading = true;
+    });
+    _previewTimer = Timer(const Duration(milliseconds: 700), () async {
+      final data = await LinkPreviewService.instance.fetch(url);
+      if (!mounted || _previewUrl != url) return;
+      setState(() {
+        _composerPreview = data;
+        _previewLoading = false;
+        // Nothing to show for this link: hide the bar.
+        if (data == null) _previewUrl = null;
+        if (data == null) _dismissedPreviewUrl = url;
+      });
+    });
+  }
+
+  void _dismissLinkPreview() {
+    _previewTimer?.cancel();
+    setState(() {
+      _dismissedPreviewUrl = _previewUrl;
+      _previewUrl = null;
+      _composerPreview = null;
+      _previewLoading = false;
+    });
   }
 
   /// Emoji button: swaps the phone keyboard for the emoji panel and back.
@@ -1645,6 +1712,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool _isCompact(ChatMessage msg) =>
       !msg.deleted &&
+      msg.linkPreview == null &&
       !msg.hasAttachment &&
       !msg.hasReply &&
       !msg.forwarded &&
@@ -1727,7 +1795,7 @@ class _ChatScreenState extends State<ChatScreen> {
               children: [
                 Padding(
                   padding: const EdgeInsets.only(left: 3),
-                  child: Text(msg.text, style: TextStyle(color: textColor, fontSize: 15, height: 1.35)),
+                  child: LinkifiedText(msg.text, style: TextStyle(color: textColor, fontSize: 15, height: 1.35)),
                 ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 1),
@@ -1795,10 +1863,20 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           if (!msg.deleted && msg.hasAttachment)
             _buildAttachmentContent(msg, isDark: isDark, textColor: textColor, metaColor: metaColor),
+          if (!msg.deleted && msg.linkPreview != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: LinkPreviewCard(
+                data: msg.linkPreview!,
+                isDark: isDark,
+                textColor: textColor,
+                metaColor: metaColor,
+              ),
+            ),
           if (!msg.deleted && msg.text.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 3),
-              child: Text(
+              child: LinkifiedText(
                 msg.text,
                 style: TextStyle(color: textColor, fontSize: 15, height: 1.35),
               ),
@@ -2125,6 +2203,13 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
           ),
+          if (_previewUrl != null && !_recording)
+            ComposerLinkPreview(
+              data: _composerPreview,
+              loading: _previewLoading,
+              isDark: isDark,
+              onClose: _dismissLinkPreview,
+            ),
           if (_replyTo != null) _buildReplyBar(isDark),
           SafeArea(
             top: false,

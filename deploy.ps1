@@ -53,7 +53,7 @@ if ($NotCopied) {
 Write-Host "==> 3/4 Committing & pushing to GitHub..." -ForegroundColor Cyan
 Push-Location $RootDir
 try {
-    git add server/public server/index.js server/push_service.js server/package.json .cpanel.yml
+    git add server/public server/index.js server/push_service.js server/link_preview.js server/package.json .cpanel.yml
     $status = git status --porcelain
     if ($status) {
         $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm"

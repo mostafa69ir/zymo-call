@@ -5,6 +5,14 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+
+// Optional until the first deploy that copies it next to index.js.
+let linkPreview = null;
+try {
+  linkPreview = require('./link_preview');
+} catch (err) {
+  console.warn('[LinkPreview] link_preview.js not found yet; previews are off until the next deploy.');
+}
 const cors = require('cors');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -578,6 +586,43 @@ app.post('/api/profile/avatar', (req, res) => {
   }
 });
 
+// --- Link previews (asked by the sender's app; see link_preview.js) ---
+app.post('/api/link-preview', async (req, res) => {
+  if (!linkPreview) return res.status(503).json({ ok: false, error: 'NOT_AVAILABLE' });
+  const personalId = String(req.get('x-zymo-personal-id') || '').trim();
+  const deviceId = String(req.get('x-zymo-device-id') || '').trim();
+  if (!isAuthenticated(personalId, deviceId)) {
+    return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED' });
+  }
+  if (!rateLimit(`linkpreview:user:${personalId}`, 120, 60 * 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+  }
+  const url = String((req.body && req.body.url) || '').trim();
+  if (!url || url.length > 2000) return res.status(400).json({ ok: false, error: 'BAD_URL' });
+  try {
+    const result = await linkPreview.preview(url);
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.json({ ok: false, error: String(err && err.message ? err.message : 'FAILED').slice(0, 40) });
+  }
+});
+
+app.get('/api/link-preview/image', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!linkPreview) return res.status(503).end();
+  if (!rateLimit(`linkpreview:img:${requestIp(req)}`, 600, 60 * 60 * 1000)) return res.status(429).end();
+  try {
+    const { buffer, type } = await linkPreview.image(String(req.query.u || ''), String(req.query.s || ''));
+    res.setHeader('Content-Type', type);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    return res.end(buffer);
+  } catch (err) {
+    return res.status(err && err.message === 'BAD_SIGNATURE' ? 403 : 404).end();
+  }
+});
+
 app.get('/api/profile/avatar/:id', (req, res) => {
   const personalId = String(req.params.id || '');
   if (!PERSONAL_ID_REGEX.test(personalId)) return res.status(404).end();
@@ -705,7 +750,7 @@ function handleDeployRequest(req, res) {
     `cd "${repoPath}"`,
     'git fetch origin',
     'git reset --hard origin/main',
-    `cp -f "${repoPath}/server/index.js" "${repoPath}/server/push_service.js" "${repoPath}/server/package.json" "${deployDir}/"`,
+    `cp -f "${repoPath}/server/index.js" "${repoPath}/server/push_service.js" "${repoPath}/server/link_preview.js" "${repoPath}/server/package.json" "${deployDir}/"`,
     `rm -rf "${deployDir}/public"`,
     `cp -Rf "${repoPath}/server/public" "${deployDir}/public"`,
   ].join(' && ');
