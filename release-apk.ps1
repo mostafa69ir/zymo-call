@@ -94,11 +94,11 @@ if (-not $env:JAVA_HOME) {
 }
 
 # Java prints harmless warnings on stderr; in Windows PowerShell 5 that would stop
-# the script while ErrorActionPreference is Stop, so read both streams through cmd.
+# the script while ErrorActionPreference is Stop, so relax it for this one call.
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-  $certOut = (cmd /c "`"$apksigner`" verify --print-certs `"$apk`" 2>&1" | Out-String)
+  $certOut = (& $apksigner verify --print-certs $apk 2>&1 | ForEach-Object { "$_" } | Out-String)
   $signerExit = $LASTEXITCODE
 } finally { $ErrorActionPreference = $prevPref }
 if ($signerExit -ne 0) { throw "apksigner says the signature is NOT valid:`n$certOut" }
