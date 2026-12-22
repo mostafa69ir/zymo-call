@@ -1628,6 +1628,21 @@ class _ChatScreenState extends State<ChatScreen> {
     return Icon(Icons.done_all_rounded, size: 15, color: metaColor);
   }
 
+  static final RegExp _emojiOnly =
+      RegExp(r'^(?:\p{Extended_Pictographic}|\p{Emoji_Component})+$', unicode: true);
+  static final RegExp _hasPictograph =
+      RegExp(r'\p{Extended_Pictographic}|\p{Regional_Indicator}', unicode: true);
+
+  /// 1–3 emoji and nothing else: shown big, without a bubble (like WhatsApp).
+  /// Returns how many, or 0.
+  int _jumboCount(ChatMessage msg) {
+    if (msg.deleted || msg.hasAttachment || msg.hasReply || msg.forwarded) return 0;
+    final text = msg.text.replaceAll(RegExp(r'\s'), '');
+    if (text.isEmpty || !_emojiOnly.hasMatch(text) || !_hasPictograph.hasMatch(text)) return 0;
+    final n = text.characters.length;
+    return n <= 3 ? n : 0;
+  }
+
   bool _isCompact(ChatMessage msg) =>
       !msg.deleted &&
       !msg.hasAttachment &&
@@ -1646,7 +1661,29 @@ class _ChatScreenState extends State<ChatScreen> {
     final metaColor = isDark ? const Color(0xFF8A9DA0) : const Color(0xFF5F7173);
 
     // A round video message stands on its own, without a bubble, like WhatsApp.
-    final bare = msg.isVideoNote && !msg.deleted;
+    final jumbo = _jumboCount(msg);
+    final bare = (msg.isVideoNote && !msg.deleted) || jumbo > 0;
+    // On a bare message the time sits in a small dark pill, like WhatsApp.
+    Widget metaRow() {
+      final color = bare ? Colors.white : metaColor;
+      final row = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(_formatTime(msg.timestampMs), style: TextStyle(fontSize: 11, color: color)),
+          if (isMe && !msg.deleted) ...[
+            const SizedBox(width: 4),
+            _buildTicks(msg, isDark, color),
+          ],
+        ],
+      );
+      if (!bare) return row;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(10)),
+        child: row,
+      );
+    }
+
     final bubble = Container(
       // Messages in a row from the same person sit closer together.
       margin: EdgeInsets.only(top: firstInGroup ? 6 : 1, bottom: msg.reactions.isEmpty ? 1 : 0),
@@ -1672,7 +1709,16 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
-      child: _isCompact(msg)
+      child: jumbo > 0
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(msg.text.trim(), style: TextStyle(fontSize: jumbo == 1 ? 52 : (jumbo == 2 ? 44 : 38), height: 1.15)),
+                metaRow(),
+              ],
+            )
+          : _isCompact(msg)
           // Short text: the time sits on the same line, like WhatsApp.
           ? Wrap(
               alignment: WrapAlignment.end,
@@ -1757,17 +1803,13 @@ class _ChatScreenState extends State<ChatScreen> {
                 style: TextStyle(color: textColor, fontSize: 15, height: 1.35),
               ),
             ),
-          const SizedBox(height: 3),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(_formatTime(msg.timestampMs), style: TextStyle(fontSize: 11, color: metaColor)),
-              if (isMe && !msg.deleted) ...[
-                const SizedBox(width: 4),
-                _buildTicks(msg, isDark, metaColor),
-              ],
-            ],
-          ),
+          if (bare)
+            // Video message: the time pill overlaps the bottom of the circle.
+            Transform.translate(offset: const Offset(-10, -30), child: metaRow())
+          else ...[
+            const SizedBox(height: 3),
+            metaRow(),
+          ],
         ],
       ),
     );
