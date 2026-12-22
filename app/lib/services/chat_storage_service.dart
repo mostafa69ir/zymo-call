@@ -16,6 +16,8 @@ class ChatMessage {
     this.attachmentSize,
     this.attachmentKey,
     this.attachmentNonce,
+    this.mediaKind,
+    this.durationMs,
     this.status,
     this.replyToId,
     this.replyToText,
@@ -43,6 +45,14 @@ class ChatMessage {
   /// Stored only on this device; the server only has the encrypted file.
   final String? attachmentKey;
   final String? attachmentNonce;
+
+  /// 'voice' (voice message) or 'video_note' (round video message); null for
+  /// ordinary photos and files. [durationMs] is the recording's length.
+  final String? mediaKind;
+  final int? durationMs;
+
+  bool get isVoice => mediaKind == 'voice' && isEncryptedAttachment;
+  bool get isVideoNote => mediaKind == 'video_note' && isEncryptedAttachment;
 
   /// My own messages: 'sent' (server has it), 'delivered' (reached their
   /// device) or 'read' (they opened the chat). Null for incoming messages and
@@ -93,6 +103,8 @@ class ChatMessage {
       attachmentSize: isDeleted ? null : attachmentSize,
       attachmentKey: isDeleted ? null : attachmentKey,
       attachmentNonce: isDeleted ? null : attachmentNonce,
+      mediaKind: isDeleted ? null : mediaKind,
+      durationMs: isDeleted ? null : durationMs,
       status: status ?? this.status,
       replyToId: isDeleted ? null : replyToId,
       replyToText: isDeleted ? null : replyToText,
@@ -125,6 +137,8 @@ class ChatMessage {
   String get previewText {
     if (deleted) return '🚫 This message was deleted';
     if (text.trim().isNotEmpty) return text;
+    if (mediaKind == 'voice' && hasAttachment) return '🎤 Voice message';
+    if (mediaKind == 'video_note' && hasAttachment) return '🎥 Video message';
     if (isImageAttachment) return '📷 Photo';
     if (hasAttachment) return '📎 ${attachmentName ?? 'File'}';
     return '';
@@ -142,6 +156,8 @@ class ChatMessage {
         if (attachmentSize != null) 'attachmentSize': attachmentSize,
         if (attachmentKey != null) 'attachmentKey': attachmentKey,
         if (attachmentNonce != null) 'attachmentNonce': attachmentNonce,
+        if (mediaKind != null) 'mediaKind': mediaKind,
+        if (durationMs != null) 'durationMs': durationMs,
         if (status != null) 'status': status,
         if (replyToId != null) 'replyToId': replyToId,
         if (replyToText != null) 'replyToText': replyToText,
@@ -166,6 +182,8 @@ class ChatMessage {
       attachmentSize: (json['attachmentSize'] as num?)?.toInt(),
       attachmentKey: json['attachmentKey']?.toString(),
       attachmentNonce: json['attachmentNonce']?.toString(),
+      mediaKind: json['mediaKind']?.toString(),
+      durationMs: (json['durationMs'] as num?)?.toInt(),
       status: json['status']?.toString(),
       replyToId: json['replyToId']?.toString(),
       replyToText: json['replyToText']?.toString(),

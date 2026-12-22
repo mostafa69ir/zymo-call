@@ -27,7 +27,7 @@ const USERS_DB_PATH = path.join(__dirname, 'users.json');
 const OFFLINE_MSGS_PATH = path.join(__dirname, 'offline_messages.json');
 const MAX_PEERS_PER_ROOM = 2;
 const MAX_OFFLINE_MSGS_PER_USER = 100;
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB per chat attachment
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB per chat attachment (files are capped at 10 MB in the app; voice/video messages may use 20)
 const UPLOAD_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // Auto-clean after 7 days
 const PERSONAL_ID_REGEX = /^\d{4,6}$/;
 const ROOM_ID_REGEX = /^\d{6}$/;
@@ -136,7 +136,7 @@ app.use(
     methods: ['GET', 'POST', 'OPTIONS'],
   })
 );
-app.use(express.json({ limit: '16mb' }));
+app.use(express.json({ limit: '32mb' }));
 
 // Active WebRTC rooms: roomId -> Set<socketId>
 const rooms = new Map();
@@ -625,7 +625,7 @@ app.post('/api/chat/upload', (req, res) => {
       return res.status(413).json({
         ok: false,
         error: 'FILE_TOO_LARGE',
-        message: 'Maximum file size is 10 MB.',
+        message: 'Maximum file size is 20 MB.',
       });
     }
 
