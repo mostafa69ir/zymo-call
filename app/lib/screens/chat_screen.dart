@@ -1826,6 +1826,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final hasSavedContact = _contacts.hasContact(widget.peerPersonalId);
     final displayName = _contacts.displayNameFor(widget.peerPersonalId);
 
+    final narrowHeader = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
       backgroundColor: chatBg,
       appBar: AppBar(
@@ -1864,17 +1865,22 @@ class _ChatScreenState extends State<ChatScreen> {
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                  Text(
-                    _presenceLine() ??
-                        (hasSavedContact
-                            ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
-                            : '🔒 End-to-end encrypted'),
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: _peerTyping
-                          ? AppTheme.emerald
-                          : theme.colorScheme.onSurfaceVariant,
-                      fontStyle: _peerTyping ? FontStyle.italic : null,
+                  // Shrinks a little instead of cutting off "last seen …".
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      _presenceLine() ??
+                          (hasSavedContact
+                              ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
+                              : '🔒 End-to-end encrypted'),
+                      maxLines: 1,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: _peerTyping
+                            ? AppTheme.emerald
+                            : theme.colorScheme.onSurfaceVariant,
+                        fontStyle: _peerTyping ? FontStyle.italic : null,
+                      ),
                     ),
                   ),
                 ],
@@ -1904,6 +1910,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           IconButton(
             tooltip: 'Video Call',
+            visualDensity: narrowHeader ? VisualDensity.compact : null,
             icon: const Icon(Icons.videocam_outlined),
             onPressed: () {
               if (!widget.embedded) Navigator.of(context).pop();
@@ -1912,24 +1919,34 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           IconButton(
             tooltip: 'Voice Call',
+            visualDensity: narrowHeader ? VisualDensity.compact : null,
             icon: const Icon(Icons.call_outlined),
             onPressed: () {
               if (!widget.embedded) Navigator.of(context).pop();
               widget.onStartCall(widget.peerPersonalId, isVideo: false);
             },
           ),
-          IconButton(
-            tooltip: 'Search',
-            icon: const Icon(Icons.search_rounded),
-            onPressed: () => setState(() => _searching = true),
-          ),
+          // On phones Search lives in the ⋮ menu (like WhatsApp), so
+          // "last seen today at 07:12" fits next to the name.
+          if (!narrowHeader)
+            IconButton(
+              tooltip: 'Search',
+              icon: const Icon(Icons.search_rounded),
+              onPressed: () => setState(() => _searching = true),
+            ),
           PopupMenuButton<String>(
             tooltip: 'More',
             onSelected: (value) {
+              if (value == 'search') setState(() => _searching = true);
               if (value == 'contact') _showQuickSaveContactDialog();
               if (value == 'security') _showSecurityCodeDialog();
             },
             itemBuilder: (_) => [
+              if (narrowHeader)
+                const PopupMenuItem(
+                  value: 'search',
+                  child: Text('Search'),
+                ),
               PopupMenuItem(
                 value: 'contact',
                 child: Text(hasSavedContact ? 'Edit contact name' : 'Save to contacts'),
