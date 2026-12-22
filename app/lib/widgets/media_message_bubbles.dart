@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/media/media_file.dart';
+import '../services/media/webm_duration.dart';
 import '../theme/app_theme.dart';
 
 /// "0:07", "1:23".
@@ -41,6 +42,7 @@ mixin _MediaPlayback<T extends StatefulWidget> on State<T> {
 
   String get mediaId;
   String get mediaMime;
+  int? get mediaDurationMs;
   Future<Uint8List> Function() get loadBytes;
 
   Future<void> togglePlay() async {
@@ -64,8 +66,14 @@ mixin _MediaPlayback<T extends StatefulWidget> on State<T> {
       failed = false;
     });
     try {
-      final bytes = await loadBytes();
+      var bytes = await loadBytes();
       if (bytes.isEmpty) throw StateError('empty');
+      // Browser recordings (WebM) have no length inside; add it, or the
+      // player sees "Infinity" and won't start.
+      final duration = mediaDurationMs ?? 0;
+      if (duration > 0 && mediaMime.toLowerCase().contains('webm')) {
+        bytes = fixWebmDuration(bytes, duration);
+      }
       final created = await controllerForBytes(bytes, mediaMime, mediaId);
       await created.initialize();
       if (!mounted) {
@@ -134,6 +142,8 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble>
   String get mediaId => widget.messageId;
   @override
   String get mediaMime => widget.mime;
+  @override
+  int? get mediaDurationMs => widget.durationMs;
   @override
   Future<Uint8List> Function() get loadBytes => widget.load;
 
@@ -253,6 +263,8 @@ class _VideoNoteBubbleState extends State<VideoNoteBubble> with _MediaPlayback<V
   String get mediaId => widget.messageId;
   @override
   String get mediaMime => widget.mime;
+  @override
+  int? get mediaDurationMs => widget.durationMs;
   @override
   Future<Uint8List> Function() get loadBytes => widget.load;
 
