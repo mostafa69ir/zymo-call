@@ -6,6 +6,7 @@ import '../config/webrtc_config.dart';
 import 'chat_storage_service.dart';
 import 'e2ee_crypto.dart';
 import 'e2ee_service.dart';
+import 'link_preview_service.dart';
 import 'signaling_service.dart';
 
 /// Sends and receives chat messages with end-to-end encryption.
@@ -163,6 +164,7 @@ class SecureMessaging {
         if (msg.targetId != null) 'tg': msg.targetId,
         if (msg.value != null) 'v': msg.value,
         if (msg.forwarded) 'fw': true,
+        if (msg.linkPreview != null) 'lp': msg.linkPreview!.toMap(),
         if (msg.hasReply)
           'rp': {
             'i': msg.replyToId,
@@ -206,6 +208,9 @@ class SecureMessaging {
       targetId: clip(payload['tg'], 64),
       value: clip(payload['v'], 16),
       forwarded: payload['fw'] == true,
+      linkPreview: payload['lp'] is Map
+          ? LinkPreviewData.fromMap(Map<String, dynamic>.from(payload['lp'] as Map))
+          : null,
       replyToId: clip(rp?['i'], 64),
       replyToText: clip(rp?['t'], 300),
       replyToFromId: clip(rp?['f'], 16),

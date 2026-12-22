@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'link_preview_service.dart';
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -22,6 +24,7 @@ class ChatMessage {
     this.replyToId,
     this.replyToText,
     this.replyToFromId,
+    this.linkPreview,
     this.reactions = const {},
     this.deleted = false,
     this.forwarded = false,
@@ -63,6 +66,9 @@ class ChatMessage {
   final String? replyToId;
   final String? replyToText;
   final String? replyToFromId;
+
+  /// Title / picture of the first link, filled in by the sender's app.
+  final LinkPreviewData? linkPreview;
 
   /// Emoji reactions, by the Personal ID that reacted.
   final Map<String, String> reactions;
@@ -109,6 +115,7 @@ class ChatMessage {
       replyToId: isDeleted ? null : replyToId,
       replyToText: isDeleted ? null : replyToText,
       replyToFromId: isDeleted ? null : replyToFromId,
+      linkPreview: isDeleted ? null : linkPreview,
       reactions: isDeleted ? const {} : (reactions ?? this.reactions),
       deleted: isDeleted,
       forwarded: forwarded,
@@ -162,6 +169,7 @@ class ChatMessage {
         if (replyToId != null) 'replyToId': replyToId,
         if (replyToText != null) 'replyToText': replyToText,
         if (replyToFromId != null) 'replyToFromId': replyToFromId,
+        if (linkPreview != null) 'linkPreview': linkPreview!.toMap(),
         if (reactions.isNotEmpty) 'reactions': reactions,
         if (deleted) 'deleted': true,
         if (forwarded) 'forwarded': true,
@@ -188,6 +196,9 @@ class ChatMessage {
       replyToId: json['replyToId']?.toString(),
       replyToText: json['replyToText']?.toString(),
       replyToFromId: json['replyToFromId']?.toString(),
+      linkPreview: json['linkPreview'] is Map
+          ? LinkPreviewData.fromMap(Map<String, dynamic>.from(json['linkPreview'] as Map))
+          : null,
       reactions: json['reactions'] is Map
           ? Map<String, dynamic>.from(json['reactions'] as Map)
               .map((k, v) => MapEntry(k, '$v'))
