@@ -22,6 +22,7 @@ import '../services/secure_messaging.dart';
 import '../services/signaling_service.dart';
 import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/emoji_panel.dart';
 import '../widgets/media_message_bubbles.dart';
 import '../widgets/zymo_avatar.dart';
 
@@ -91,6 +92,8 @@ class _ChatScreenState extends State<ChatScreen> {
   // release to send, slide left to cancel, slide up to lock. Tap to switch
   // between voice and video, like WhatsApp.
   bool _hasText = false;
+  bool _showEmoji = false;
+  final FocusNode _inputFocus = FocusNode();
   bool _videoMode = false;
   bool _recording = false;
   bool _recStarting = false;
@@ -228,6 +231,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _voiceRec?.cancel();
     _videoRec?.cancel();
     _inputController.removeListener(_onTextControllerChanged);
+    _inputFocus.dispose();
     _inputController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -683,6 +687,17 @@ class _ChatScreenState extends State<ChatScreen> {
     if (has != _hasText && mounted) setState(() => _hasText = has);
   }
 
+  /// Emoji button: swaps the phone keyboard for the emoji panel and back.
+  void _toggleEmoji() {
+    if (_showEmoji) {
+      setState(() => _showEmoji = false);
+      _inputFocus.requestFocus();
+    } else {
+      _inputFocus.unfocus();
+      setState(() => _showEmoji = true);
+    }
+  }
+
   void _onRecordPointerDown(PointerDownEvent e) {
     if (_hasText || _isUploading || _recording) return;
     _pressAt = DateTime.now();
@@ -735,6 +750,7 @@ class _ChatScreenState extends State<ChatScreen> {
     HapticFeedback.lightImpact();
     _stopTyping();
     setState(() {
+      _showEmoji = false;
       _recording = true;
       _recStarting = true;
       _recAbort = false;
@@ -1629,12 +1645,16 @@ class _ChatScreenState extends State<ChatScreen> {
     final textColor = isDark ? const Color(0xFFE6EEEF) : const Color(0xFF111E21);
     final metaColor = isDark ? const Color(0xFF8A9DA0) : const Color(0xFF5F7173);
 
+    // A round video message stands on its own, without a bubble, like WhatsApp.
+    final bare = msg.isVideoNote && !msg.deleted;
     final bubble = Container(
       // Messages in a row from the same person sit closer together.
       margin: EdgeInsets.only(top: firstInGroup ? 6 : 1, bottom: msg.reactions.isEmpty ? 1 : 0),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+      padding: bare ? const EdgeInsets.fromLTRB(2, 4, 2, 2) : const EdgeInsets.fromLTRB(10, 8, 10, 6),
       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-      decoration: BoxDecoration(
+      decoration: bare
+          ? null
+          : BoxDecoration(
         color: bubbleColor,
         // The first message of a run gets a sharp top corner on the
         // sender's side (the "tail").
@@ -1827,7 +1847,13 @@ class _ChatScreenState extends State<ChatScreen> {
     final displayName = _contacts.displayNameFor(widget.peerPersonalId);
 
     final narrowHeader = MediaQuery.sizeOf(context).width < 600;
-    return Scaffold(
+    // Back closes the emoji panel first, like WhatsApp.
+    return PopScope(
+      canPop: !_showEmoji,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _showEmoji) setState(() => _showEmoji = false);
+      },
+      child: Scaffold(
       backgroundColor: chatBg,
       appBar: AppBar(
         automaticallyImplyLeading: !widget.embedded,
@@ -2060,6 +2086,8 @@ class _ChatScreenState extends State<ChatScreen> {
           if (_replyTo != null) _buildReplyBar(isDark),
           SafeArea(
             top: false,
+            // The emoji panel below takes care of the bottom edge.
+            bottom: !(_showEmoji && !_recording),
             child: Container(
               padding: const EdgeInsets.fromLTRB(8, 8, 10, 10),
               color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
@@ -2092,6 +2120,10 @@ class _ChatScreenState extends State<ChatScreen> {
                     Expanded(
                       child: TextField(
                         controller: _inputController,
+                        focusNode: _inputFocus,
+                        onTap: () {
+                          if (_showEmoji) setState(() => _showEmoji = false);
+                        },
                         textInputAction: TextInputAction.send,
                         minLines: 1,
                         maxLines: 4,
@@ -2099,6 +2131,14 @@ class _ChatScreenState extends State<ChatScreen> {
                         onChanged: _onInputChanged,
                         decoration: InputDecoration(
                           hintText: 'Message',
+                          prefixIcon: IconButton(
+                            tooltip: _showEmoji ? 'Keyboard' : 'Emoji',
+                            icon: Icon(
+                              _showEmoji ? Icons.keyboard_outlined : Icons.emoji_emotions_outlined,
+                              color: isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText,
+                            ),
+                            onPressed: _toggleEmoji,
+                          ),
                           fillColor: isDark ? AppTheme.darkElevated : Colors.white,
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: 18,
@@ -2126,8 +2166,18 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
+          if (_showEmoji && !_recording)
+            SafeArea(
+              top: false,
+              child: EmojiPanel(
+                controller: _inputController,
+                onChanged: _onInputChanged,
+                height: MediaQuery.sizeOf(context).height < 640 ? 230 : 290,
+              ),
+            ),
         ],
       ),
+    ),
     );
   }
 }
