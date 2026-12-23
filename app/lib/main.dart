@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
@@ -19,6 +20,14 @@ final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Web: the app has its own right-click menus (chats, messages; text boxes
+  // get Flutter's Cut / Copy / Paste), so the browser's menu (Back, Reload,
+  // Save as…) is switched off everywhere, like WhatsApp Web.
+  if (kIsWeb) {
+    try {
+      await BrowserContextMenu.disableContextMenu();
+    } catch (_) {}
+  }
   await ChatStorageService.instance.ensureLoaded();
   await ContactsService.instance.ensureLoaded();
   await ProfileService.instance.ensureLoaded();
