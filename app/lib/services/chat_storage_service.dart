@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'group_service.dart';
 import 'link_preview_service.dart';
 
 class ChatMessage {
@@ -25,6 +26,7 @@ class ChatMessage {
     this.replyToText,
     this.replyToFromId,
     this.linkPreview,
+    this.groupId,
     this.reactions = const {},
     this.deleted = false,
     this.forwarded = false,
@@ -69,6 +71,15 @@ class ChatMessage {
 
   /// Title / picture of the first link, filled in by the sender's app.
   final LinkPreviewData? linkPreview;
+
+  /// Set for messages of a group chat (the group's ID).
+  final String? groupId;
+
+  /// Key of the chat this message belongs to: the group, or the other person.
+  String chatKey(String myPersonalId) {
+    if (groupId != null) return GroupService.keyFor(groupId!);
+    return fromId != myPersonalId ? fromId : toId;
+  }
 
   /// Emoji reactions, by the Personal ID that reacted.
   final Map<String, String> reactions;
@@ -116,6 +127,7 @@ class ChatMessage {
       replyToText: isDeleted ? null : replyToText,
       replyToFromId: isDeleted ? null : replyToFromId,
       linkPreview: isDeleted ? null : linkPreview,
+      groupId: groupId,
       reactions: isDeleted ? const {} : (reactions ?? this.reactions),
       deleted: isDeleted,
       forwarded: forwarded,
@@ -170,6 +182,7 @@ class ChatMessage {
         if (replyToText != null) 'replyToText': replyToText,
         if (replyToFromId != null) 'replyToFromId': replyToFromId,
         if (linkPreview != null) 'linkPreview': linkPreview!.toMap(),
+        if (groupId != null) 'groupId': groupId,
         if (reactions.isNotEmpty) 'reactions': reactions,
         if (deleted) 'deleted': true,
         if (forwarded) 'forwarded': true,
@@ -196,6 +209,7 @@ class ChatMessage {
       replyToId: json['replyToId']?.toString(),
       replyToText: json['replyToText']?.toString(),
       replyToFromId: json['replyToFromId']?.toString(),
+      groupId: GroupService.isGroupId('${json['groupId'] ?? ''}') ? '${json['groupId']}' : null,
       linkPreview: json['linkPreview'] is Map
           ? LinkPreviewData.fromMap(Map<String, dynamic>.from(json['linkPreview'] as Map))
           : null,
@@ -345,7 +359,7 @@ class ChatStorageService {
   }) async {
     await ensureLoaded();
     final isIncoming = message.fromId != myPersonalId;
-    final peerId = isIncoming ? message.fromId : message.toId;
+    final peerId = message.chatKey(myPersonalId);
     if (peerId.isEmpty) return false;
 
     // Reactions and "delete for everyone" change an earlier message.

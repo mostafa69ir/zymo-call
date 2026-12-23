@@ -15,6 +15,7 @@ import '../services/e2ee_service.dart';
 import '../services/keep_alive_service.dart';
 import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
+import '../services/group_service.dart';
 import '../services/profile_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/recovery_service.dart';
@@ -29,6 +30,7 @@ import '../widgets/recovery_code_dialog.dart';
 import '../widgets/zymo_avatar.dart';
 import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
+import 'new_group_screen.dart';
 import 'profile_screen.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
@@ -112,6 +114,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _chatStorage.changes.addListener(_refresh);
     _contacts.changes.addListener(_refresh);
     ProfileService.instance.changes.addListener(_refresh);
+    GroupService.instance.changes.addListener(_refresh);
     _callHistory.changes.addListener(_refresh);
     _recovery.changes.addListener(_loadRecoveryCode);
     _loadRecoveryCode();
@@ -266,6 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       _maybeRemindBackup();
       _startKeepAlive();
+      GroupService.instance.refresh();
       if (widget.autoJoinFromNotification &&
           widget.initialRoomId != null &&
           !_handledAutoJoin) {
@@ -315,14 +319,18 @@ class _HomeScreenState extends State<HomeScreen> {
         myPersonalId: widget.personalId,
       );
       // Second grey tick on the sender's side: it reached this device.
-      if (added && msg.fromId != widget.personalId) {
+      // (Group messages have no receipts.)
+      if (added && msg.fromId != widget.personalId && msg.groupId == null) {
         _signaling.sendReceipt(msg.fromId, [msg.id], 'delivered');
       }
       if (!added || !mounted) return;
 
+      final chatKey = msg.chatKey(widget.personalId);
       if (msg.fromId != widget.personalId &&
-          _chatStorage.activeOpenPeerId != msg.fromId) {
-        final senderLabel = _contacts.displayNameFor(msg.fromId);
+          _chatStorage.activeOpenPeerId != chatKey) {
+        final senderLabel = msg.groupId == null
+            ? _contacts.displayNameFor(msg.fromId)
+            : '${_contacts.displayNameFor(msg.fromId)} @ ${_contacts.displayNameFor(chatKey)}';
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
@@ -332,7 +340,7 @@ class _HomeScreenState extends State<HomeScreen> {
               duration: const Duration(seconds: 4),
               action: SnackBarAction(
                 label: 'Open',
-                onPressed: () => _openChat(msg.fromId),
+                onPressed: () => _openChat(chatKey),
               ),
             ),
           );
@@ -487,6 +495,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _chatStorage.changes.removeListener(_refresh);
     _contacts.changes.removeListener(_refresh);
     ProfileService.instance.changes.removeListener(_refresh);
+    GroupService.instance.changes.removeListener(_refresh);
     _callHistory.changes.removeListener(_refresh);
     _recovery.changes.removeListener(_loadRecoveryCode);
     _incomingRingTimeout?.cancel();
@@ -689,6 +698,24 @@ class _HomeScreenState extends State<HomeScreen> {
                         .titleLarge
                         ?.copyWith(fontWeight: FontWeight.w700),
                   ),
+                  if (!focusCall) ...[
+                    const SizedBox(height: 6),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const CircleAvatar(
+                        backgroundColor: AppTheme.brandAccent,
+                        child: Icon(Icons.group_add_rounded, color: Colors.white),
+                      ),
+                      title: const Text('New group', style: TextStyle(fontWeight: FontWeight.w600)),
+                      onTap: () async {
+                        Navigator.of(sheetContext).pop();
+                        final group = await Navigator.of(this.context).push<ZymoGroup>(
+                          MaterialPageRoute(builder: (_) => NewGroupScreen(myPersonalId: widget.personalId)),
+                        );
+                        if (group != null && mounted) _openChat(group.key);
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   TextField(
                     controller: idController,
@@ -1445,7 +1472,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                       ],
                                       Expanded(
                                         child: Text(
-                                          conv.lastMessage,
+                                          // In groups: "Sara: hello", like WhatsApp.
+                                          GroupService.isGroupKey(conv.peerId) &&
+                                                  !fromMe &&
+                                                  conv.lastFromId.isNotEmpty
+                                              ? '${_contacts.displayNameFor(conv.lastFromId)}: ${conv.lastMessage}'
+                                              : conv.lastMessage,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(

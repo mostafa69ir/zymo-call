@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/contacts_service.dart';
+import '../services/group_service.dart';
 import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
 
@@ -14,6 +15,15 @@ class ZymoAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Group chats: a group icon on the group's own colour.
+    if (GroupService.isGroupKey(personalId)) {
+      final color = AppTheme.avatarColorFor(personalId);
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: color.withValues(alpha: 0.18),
+        child: Icon(Icons.groups_rounded, color: color, size: radius * 1.1),
+      );
+    }
     final profiles = ProfileService.instance;
     return ValueListenableBuilder<int>(
       valueListenable: profiles.changes,

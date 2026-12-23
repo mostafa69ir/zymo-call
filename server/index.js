@@ -33,6 +33,10 @@ const AVATARS_DIR = path.join(__dirname, 'avatars');
 const MAX_AVATAR_BYTES = 400 * 1024;
 const USERS_DB_PATH = path.join(__dirname, 'users.json');
 const OFFLINE_MSGS_PATH = path.join(__dirname, 'offline_messages.json');
+const GROUPS_PATH = path.join(__dirname, 'groups.json');
+const GROUP_ID_REGEX = /^g[0-9a-f]{16}$/;
+const MAX_GROUP_MEMBERS = 64;
+const MAX_GROUPS_PER_USER = 200;
 const MAX_PEERS_PER_ROOM = 2;
 const MAX_OFFLINE_MSGS_PER_USER = 100;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB per chat attachment (files are capped at 10 MB in the app; voice/video messages may use 20)
@@ -291,6 +295,72 @@ function schedulePersistOfflineMessages() {
   }, 500);
 }
 
+// --- Groups ---------------------------------------------------------------------
+// The server only knows a group's name and who is in it. Messages are still
+// end-to-end encrypted: the sender's app seals one copy per member, and the
+// server hands each member their own copy (see 'send-group-message').
+const groups = new Map(); // groupId -> { id, name, members: [], admins: [], createdBy, createdAt, updatedAt }
+
+function loadGroupsFromDisk() {
+  try {
+    if (!fs.existsSync(GROUPS_PATH)) return;
+    const parsed = JSON.parse(fs.readFileSync(GROUPS_PATH, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      for (const [id, g] of Object.entries(parsed)) {
+        if (GROUP_ID_REGEX.test(id) && g && Array.isArray(g.members)) groups.set(id, g);
+      }
+    }
+  } catch (err) {
+    console.warn('[Groups] Could not load groups.json:', err.message);
+  }
+}
+
+let persistGroupsTimer = null;
+function schedulePersistGroups() {
+  if (persistGroupsTimer) return;
+  persistGroupsTimer = setTimeout(() => {
+    persistGroupsTimer = null;
+    try {
+      fs.writeFileSync(GROUPS_PATH, JSON.stringify(Object.fromEntries(groups), null, 2), 'utf8');
+    } catch (err) {
+      console.error('[Groups] Failed to persist groups.json:', err.message);
+    }
+  }, 300);
+}
+
+function cleanGroupName(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 50);
+}
+
+function groupView(g) {
+  return {
+    id: g.id,
+    name: g.name,
+    members: g.members,
+    admins: g.admins,
+    createdBy: g.createdBy,
+    updatedAt: g.updatedAt,
+  };
+}
+
+function groupsOf(personalId) {
+  const out = [];
+  for (const g of groups.values()) if (g.members.includes(personalId)) out.push(g);
+  return out;
+}
+
+/// Tells every open device of [ids] about the group's new state.
+function broadcastGroup(g, ids, extra = {}) {
+  const payload = { ...groupView(g), ...extra };
+  for (const id of new Set(ids)) {
+    for (const s of liveSocketsFor(id)) s.emit('group-updated', payload);
+  }
+}
+
 function loadUsersFromDisk() {
   try {
     if (!fs.existsSync(USERS_DB_PATH)) return;
@@ -359,6 +429,7 @@ function schedulePersistUsers() {
 
 loadUsersFromDisk();
 loadOfflineMessagesFromDisk();
+loadGroupsFromDisk();
 
 // Health check endpoint
 app.get('/health', (_req, res) => {
@@ -1254,6 +1325,179 @@ io.on('connection', (socket) => {
     const profile = users.get(personalId);
     if (!profile) return ack({ ok: false, error: 'USER_NOT_FOUND' });
     return ack({ ok: true, personalId, identityKey: profile.identityKey || null });
+  });
+
+  // ---- Groups ----
+  const reply = (ack, obj) => {
+    if (typeof ack === 'function') ack(obj);
+  };
+  const me = () => String(socket.data.personalId || '').trim();
+
+  socket.on('get-groups', (_payload, ack) => {
+    const myId = me();
+    if (!myId) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    reply(ack, { ok: true, groups: groupsOf(myId).map(groupView) });
+  });
+
+  socket.on('create-group', (payload, ack) => {
+    const myId = me();
+    if (!myId) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`group:create:${myId}`, 20, 60 * 60 * 1000)) {
+      return reply(ack, { ok: false, error: 'RATE_LIMITED' });
+    }
+    const name = cleanGroupName(payload && payload.name);
+    if (!name) return reply(ack, { ok: false, error: 'NAME_REQUIRED' });
+    if (groupsOf(myId).length >= MAX_GROUPS_PER_USER) return reply(ack, { ok: false, error: 'TOO_MANY_GROUPS' });
+    const wanted = Array.isArray(payload && payload.members) ? payload.members : [];
+    const members = [myId];
+    for (const raw of wanted) {
+      const id = String(raw || '').trim();
+      if (PERSONAL_ID_REGEX.test(id) && users.has(id) && !members.includes(id)) members.push(id);
+      if (members.length >= MAX_GROUP_MEMBERS) break;
+    }
+    if (members.length < 2) return reply(ack, { ok: false, error: 'MEMBERS_REQUIRED' });
+    const now = Date.now();
+    const g = {
+      id: `g${crypto.randomBytes(8).toString('hex')}`,
+      name,
+      members,
+      admins: [myId],
+      createdBy: myId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    groups.set(g.id, g);
+    schedulePersistGroups();
+    broadcastGroup(g, members);
+    reply(ack, { ok: true, group: groupView(g) });
+  });
+
+  socket.on('update-group', (payload, ack) => {
+    const myId = me();
+    const g = groups.get(String((payload && payload.groupId) || ''));
+    if (!myId || !g || !g.members.includes(myId)) return reply(ack, { ok: false, error: 'NOT_FOUND' });
+    if (!g.admins.includes(myId)) return reply(ack, { ok: false, error: 'NOT_ADMIN' });
+    const name = cleanGroupName(payload && payload.name);
+    if (!name) return reply(ack, { ok: false, error: 'NAME_REQUIRED' });
+    g.name = name;
+    g.updatedAt = Date.now();
+    schedulePersistGroups();
+    broadcastGroup(g, g.members);
+    reply(ack, { ok: true, group: groupView(g) });
+  });
+
+  socket.on('add-group-members', (payload, ack) => {
+    const myId = me();
+    const g = groups.get(String((payload && payload.groupId) || ''));
+    if (!myId || !g || !g.members.includes(myId)) return reply(ack, { ok: false, error: 'NOT_FOUND' });
+    if (!g.admins.includes(myId)) return reply(ack, { ok: false, error: 'NOT_ADMIN' });
+    const ids = Array.isArray(payload && payload.ids) ? payload.ids : [];
+    const added = [];
+    const notFound = [];
+    for (const raw of ids.slice(0, MAX_GROUP_MEMBERS)) {
+      const id = String(raw || '').trim();
+      if (g.members.includes(id)) continue;
+      if (!PERSONAL_ID_REGEX.test(id) || !users.has(id)) {
+        notFound.push(id);
+        continue;
+      }
+      if (g.members.length >= MAX_GROUP_MEMBERS) return reply(ack, { ok: false, error: 'GROUP_FULL' });
+      g.members.push(id);
+      added.push(id);
+    }
+    if (added.length) {
+      g.updatedAt = Date.now();
+      schedulePersistGroups();
+      broadcastGroup(g, g.members);
+    }
+    reply(ack, { ok: true, added, notFound, group: groupView(g) });
+  });
+
+  // An admin removes someone, or anyone removes themselves (leaves).
+  socket.on('remove-group-member', (payload, ack) => {
+    const myId = me();
+    const g = groups.get(String((payload && payload.groupId) || ''));
+    if (!myId || !g || !g.members.includes(myId)) return reply(ack, { ok: false, error: 'NOT_FOUND' });
+    const target = String((payload && payload.id) || '').trim();
+    if (!g.members.includes(target)) return reply(ack, { ok: false, error: 'NOT_A_MEMBER' });
+    if (target !== myId && !g.admins.includes(myId)) return reply(ack, { ok: false, error: 'NOT_ADMIN' });
+    g.members = g.members.filter((m) => m !== target);
+    g.admins = g.admins.filter((m) => m !== target);
+    g.updatedAt = Date.now();
+    if (g.members.length === 0) {
+      groups.delete(g.id);
+    } else if (g.admins.length === 0) {
+      g.admins = [g.members[0]]; // the group always keeps an admin
+    }
+    schedulePersistGroups();
+    broadcastGroup(g, g.members);
+    broadcastGroup(g, [target], { removed: true });
+    reply(ack, { ok: true });
+  });
+
+  socket.on('set-group-admin', (payload, ack) => {
+    const myId = me();
+    const g = groups.get(String((payload && payload.groupId) || ''));
+    if (!myId || !g || !g.members.includes(myId)) return reply(ack, { ok: false, error: 'NOT_FOUND' });
+    if (!g.admins.includes(myId)) return reply(ack, { ok: false, error: 'NOT_ADMIN' });
+    const target = String((payload && payload.id) || '').trim();
+    if (!g.members.includes(target)) return reply(ack, { ok: false, error: 'NOT_A_MEMBER' });
+    const makeAdmin = !!(payload && payload.admin);
+    if (makeAdmin && !g.admins.includes(target)) g.admins.push(target);
+    if (!makeAdmin) {
+      if (g.admins.length === 1 && g.admins[0] === target) return reply(ack, { ok: false, error: 'LAST_ADMIN' });
+      g.admins = g.admins.filter((m) => m !== target);
+    }
+    g.updatedAt = Date.now();
+    schedulePersistGroups();
+    broadcastGroup(g, g.members);
+    reply(ack, { ok: true, group: groupView(g) });
+  });
+
+  // One encrypted copy per member, sealed by the sender's app for that member.
+  socket.on('send-group-message', async (payload, ack) => {
+    const fromId = me();
+    if (!fromId) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`msg:user:${fromId}`, 60, 60 * 1000) || !rateLimit(`msg:ip:${ip}`, 300, 60 * 1000)) {
+      return reply(ack, { ok: false, error: 'RATE_LIMITED' });
+    }
+    const g = groups.get(String((payload && payload.groupId) || ''));
+    if (!g || !g.members.includes(fromId)) return reply(ack, { ok: false, error: 'NOT_A_MEMBER' });
+    const id = String((payload && payload.id) || crypto.randomUUID()).slice(0, 64);
+    const timestampMs = Number((payload && payload.timestampMs) || Date.now());
+    const envelopes = payload && typeof payload.envelopes === 'object' && payload.envelopes ? payload.envelopes : {};
+    let delivered = 0;
+    let queued = 0;
+    const missing = [];
+    for (const toId of g.members) {
+      if (toId === fromId) continue;
+      const enc = sanitizeEnvelope(envelopes[toId]);
+      if (!enc) {
+        missing.push(toId);
+        continue;
+      }
+      const msg = { id, fromId, toId, groupId: g.id, enc, timestampMs };
+      const live = liveSocketsFor(toId);
+      if (live.length > 0) {
+        for (const ts of live) ts.emit('new-message', msg);
+        delivered++;
+        continue;
+      }
+      let queue = offlineMessages.get(toId);
+      if (!queue) {
+        queue = [];
+        offlineMessages.set(toId, queue);
+      }
+      queue.push(msg);
+      if (queue.length > MAX_OFFLINE_MSGS_PER_USER) queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
+      queued++;
+      const targetProfile = users.get(toId);
+      if (targetProfile) {
+        sendChatMessagePush(targetProfile, { fromId, text: 'New message', messageId: id }).catch(() => {});
+      }
+    }
+    if (queued) schedulePersistOfflineMessages();
+    reply(ack, { ok: true, id, delivered, queued, missing });
   });
 
   socket.on('send-message', async (payload, ack) => {

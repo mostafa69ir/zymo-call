@@ -37,3 +37,4 @@ Thumbs.db
 # Release APKs built by release-apk.ps1
 dist/
 server/link_preview_secret.txt
+server/groups.json

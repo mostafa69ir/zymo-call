@@ -66,6 +66,11 @@ class SignalingService {
   final StreamController<Map<String, dynamic>> typingEvents =
       StreamController<Map<String, dynamic>>.broadcast();
 
+  /// A group I'm in changed (created, renamed, members), or I was removed
+  /// ({..., removed: true}).
+  final StreamController<Map<String, dynamic>> groupEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+
   /// Online / last seen of IDs this device watches: {personalId, online, lastSeenMs}.
   final StreamController<Map<String, dynamic>> presenceEvents =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -239,6 +244,10 @@ class SignalingService {
 
     _socket!.on('receipt', (data) {
       if (data is Map) onReceipt?.call(Map<String, dynamic>.from(data));
+    });
+
+    _socket!.on('group-updated', (data) {
+      if (data is Map) groupEvents.add(Map<String, dynamic>.from(data));
     });
 
     _socket!.on('typing', (data) {
@@ -489,6 +498,26 @@ class SignalingService {
       'timestampMs': timestampMs,
       'enc': envelope,
     });
+  }
+
+  /// Group requests (create-group, get-groups, update-group, …): the
+  /// server's reply, or null when offline.
+  Future<Map<String, dynamic>?> groupRequest(String event, Map<String, dynamic> data) {
+    return _request(event, data, timeout: const Duration(seconds: 12));
+  }
+
+  /// Sends one sealed copy of a message per group member.
+  Future<Map<String, dynamic>?> sendGroupMessage({
+    required String groupId,
+    required String id,
+    required int timestampMs,
+    required Map<String, Map<String, dynamic>> envelopes,
+  }) {
+    return _request(
+      'send-group-message',
+      {'groupId': groupId, 'id': id, 'timestampMs': timestampMs, 'envelopes': envelopes},
+      timeout: const Duration(seconds: 20),
+    );
   }
 
   /// Saves my profile name and "about". Returns null on success, else an error code.
