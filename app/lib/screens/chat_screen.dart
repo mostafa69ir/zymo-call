@@ -16,6 +16,7 @@ import '../services/e2ee_crypto.dart';
 import '../services/e2ee_service.dart';
 import '../services/file_saver_service.dart';
 import '../services/group_service.dart';
+import '../services/message_notifications.dart';
 import '../services/link_preview_service.dart';
 import '../services/media/recorded_media.dart';
 import '../services/media/video_note_recorder.dart';
@@ -125,6 +126,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _storage.setActivePeer(widget.peerPersonalId);
+    MessageNotifications.clearFor(widget.peerPersonalId);
     _inputController.addListener(_onTextControllerChanged);
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
@@ -266,6 +268,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _signaling.sendTyping(oldWidget.peerPersonalId, false);
       }
       _storage.setActivePeer(widget.peerPersonalId);
+      MessageNotifications.clearFor(widget.peerPersonalId);
       _pendingPeerKey = null;
       _replyTo = null;
       _peerTyping = false;

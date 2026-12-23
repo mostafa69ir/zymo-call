@@ -393,6 +393,8 @@ class SignalingService {
       'webPushSubscription': _webPushSubscription,
       'platform': _platform,
       if (_identityKey != null) 'identityKey': _identityKey,
+      // Android: chat pushes may carry the sealed message, shown with Reply.
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) 'pushFeatures': ['chat-data-v1'],
     });
   }
 
