@@ -19,7 +19,9 @@ if (keystorePropertiesFile.exists()) {
 android {
     // Kotlin package of the code; the app's identity is applicationId below.
     namespace = "com.example.zymo_call"
-    compileSdk = flutter.compileSdkVersion
+    // 37: flutter_local_notifications and androidx.core 1.19 need it (compile only;
+    // targetSdk and minSdk stay as they are).
+    compileSdk = 37
     ndkVersion = "30.0.16248370"
 
     compileOptions {
