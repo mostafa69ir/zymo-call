@@ -68,8 +68,10 @@ class LinkPreviewService {
 
   final Map<String, LinkPreviewData?> _cache = {};
 
+  /// "https://…", "www.…", or a bare address with a common ending such as
+  /// "zymoweb.com" or "digikala.com/page" (not part of an email address).
   static final RegExp _urlPattern = RegExp(
-    r'''((?:https?://|www\.)[^\s<>"'“”]+)''',
+    r'''((?:https?://|www\.)[^\s<>"'“”]+|(?<![@\w.\-/])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|ir|ca|io|app|dev|co|me|info|biz|edu|gov|uk|de|fr|nl|tv|ai|xyz|us|eu|online|site|shop|store|tech|ly|to|gg|cc|ru|tr|in|au|cloud|blog|news|link|live|pro|top)(?![\w-])(?:[/?#][^\s<>"'“”]*)?)''',
     caseSensitive: false,
   );
 
@@ -83,7 +85,8 @@ class LinkPreviewService {
         raw = raw.substring(0, raw.length - 1);
       }
       if (raw.length < 5) continue;
-      final url = raw.toLowerCase().startsWith('www.') ? 'https://$raw' : raw;
+      final lower = raw.toLowerCase();
+      final url = lower.startsWith('http://') || lower.startsWith('https://') ? raw : 'https://$raw';
       out.add((start: m.start, end: m.start + raw.length, url: url));
     }
     return out;
