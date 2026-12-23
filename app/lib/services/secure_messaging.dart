@@ -6,6 +6,7 @@ import '../config/webrtc_config.dart';
 import 'chat_storage_service.dart';
 import 'e2ee_crypto.dart';
 import 'e2ee_service.dart';
+import 'group_service.dart';
 import 'link_preview_service.dart';
 import 'signaling_service.dart';
 
@@ -33,6 +34,7 @@ class SecureMessaging {
   }
 
   static Future<String?> _send(ChatMessage msg, void Function(bool delivered) onOk) async {
+    if (msg.groupId != null) return _sendGroup(msg, onOk);
     final lookup = await _signaling.fetchIdentityKey(msg.toId);
     if (lookup == null) {
       return 'Not connected. Check your internet and try again.';
@@ -82,6 +84,73 @@ class SecureMessaging {
     }
   }
 
+  /// Group message: sealed separately for every other member (each copy can
+  /// only be opened by that member), then sent together.
+  static Future<String?> _sendGroup(ChatMessage msg, void Function(bool delivered) onOk) async {
+    final group = GroupService.instance.byId(msg.groupId);
+    if (group == null || !group.hasMember(msg.fromId)) {
+      return "You can't send messages to this group because you're no longer a member.";
+    }
+    final others = group.members.where((m) => m != msg.fromId).toList();
+    if (others.isEmpty) return 'There is nobody else in this group yet.';
+
+    final identity = await _e2ee.identity;
+    final payload = _toPayload(msg);
+    final envelopes = <String, Map<String, dynamic>>{};
+    var skipped = 0;
+    var offline = false;
+    await Future.wait(others.map((memberId) async {
+      final lookup = await _signaling.fetchIdentityKey(memberId);
+      if (lookup == null) {
+        offline = true;
+        return;
+      }
+      final key = lookup.key;
+      if (!lookup.found || key == null) {
+        skipped++;
+        return;
+      }
+      // A member whose security code changed doesn't get it until reviewed.
+      final pin = await _e2ee.checkAndPin(memberId, key);
+      if (pin == KeyPinStatus.changed) {
+        await _e2ee.markPending(memberId, key);
+        skipped++;
+        return;
+      }
+      envelopes[memberId] = await E2eeCrypto.seal(
+        senderIdentity: identity,
+        fromId: msg.fromId,
+        toId: memberId,
+        recipientKeyB64: key,
+        payload: payload,
+      );
+    }));
+    if (offline && envelopes.isEmpty) return 'Not connected. Check your internet and try again.';
+    if (envelopes.isEmpty) return 'Nobody in this group can receive messages right now.';
+
+    final res = await _signaling.sendGroupMessage(
+      groupId: group.id,
+      id: msg.id,
+      timestampMs: msg.timestampMs,
+      envelopes: envelopes,
+    );
+    if (res == null) return 'Not connected. Check your internet and try again.';
+    if (res['ok'] != true) {
+      switch (res['error']) {
+        case 'RATE_LIMITED':
+          return 'You are sending messages too fast. Please wait a moment.';
+        case 'NOT_A_MEMBER':
+          await GroupService.instance.refresh();
+          return "You can't send messages to this group because you're no longer a member.";
+        default:
+          return 'Message could not be sent (${res['error'] ?? 'unknown error'}).';
+      }
+    }
+    final delivered = (res['delivered'] as num?)?.toInt() ?? 0;
+    onOk(skipped == 0 && delivered == others.length);
+    return null;
+  }
+
   /// Turns an incoming `new-message` payload into a [ChatMessage].
   /// Messages that fail verification become a visible warning instead.
   /// Returns null when the message is held silently because a warning about
@@ -128,11 +197,37 @@ class SecureMessaging {
       if (payload['id'] != null && '${payload['id']}' != id) {
         throw const E2eeException('ID_MISMATCH');
       }
-      return _fromPayload(payload, id: id, fromId: fromId, toId: toId, timestampMs: timestampMs);
+      final msg = _fromPayload(payload, id: id, fromId: fromId, toId: toId, timestampMs: timestampMs);
+      return _checkGroup(msg, outerGroupId: data['groupId']?.toString());
     } on E2eeException {
       return notice('🔒 This message could not be decrypted.');
     }
   }
+
+  /// A group message counts as one only if the sender really is in that
+  /// group; otherwise it goes to the direct chat with the sender.
+  static Future<ChatMessage> _checkGroup(ChatMessage msg, {String? outerGroupId}) async {
+    final gid = msg.groupId;
+    if (gid == null) return msg;
+    if (outerGroupId != null && outerGroupId.isNotEmpty && outerGroupId != gid) {
+      return _withoutGroup(msg);
+    }
+    final groups = GroupService.instance;
+    var group = groups.byId(gid);
+    if (group == null || !group.hasMember(msg.fromId)) {
+      await groups.refresh(); // maybe I was just added
+      group = groups.byId(gid);
+    }
+    if (group != null && group.hasMember(msg.fromId)) return msg;
+    // Left groups keep receiving nothing; unknown senders become direct messages.
+    if (groups.hasLeft(gid)) return msg;
+    return _withoutGroup(msg);
+  }
+
+  static ChatMessage _withoutGroup(ChatMessage m) => ChatMessage.fromJson({
+        ...m.toJson(),
+        'groupId': null,
+      });
 
   /// Accepts [peerId]'s new security code and decrypts the messages that were
   /// held while it waited for review.
@@ -168,6 +263,7 @@ class SecureMessaging {
         if (msg.value != null) 'v': msg.value,
         if (msg.forwarded) 'fw': true,
         if (msg.linkPreview != null) 'lp': msg.linkPreview!.toMap(),
+        if (msg.groupId != null) 'g': msg.groupId,
         if (msg.hasReply)
           'rp': {
             'i': msg.replyToId,
@@ -206,7 +302,9 @@ class SecureMessaging {
       if (t == null) return null;
       return t.length > max ? t.substring(0, max) : t;
     }
+    final g = payload['g']?.toString();
     return ChatMessage(
+      groupId: g != null && GroupService.isGroupId(g) ? g : null,
       kind: (kind == 'reaction' || kind == 'delete') ? kind : null,
       targetId: clip(payload['tg'], 64),
       value: clip(payload['v'], 16),

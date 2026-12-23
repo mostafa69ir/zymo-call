@@ -9,6 +9,7 @@ import 'services/chat_storage_service.dart';
 import 'services/contacts_service.dart';
 import 'services/push_callkit_service.dart';
 import 'services/ringtone_service.dart';
+import 'services/group_service.dart';
 import 'services/profile_service.dart';
 import 'services/signaling_service.dart';
 import 'services/user_identity_service.dart';
@@ -21,6 +22,7 @@ Future<void> main() async {
   await ChatStorageService.instance.ensureLoaded();
   await ContactsService.instance.ensureLoaded();
   await ProfileService.instance.ensureLoaded();
+  await GroupService.instance.ensureLoaded();
   await CallHistoryService.instance.ensureLoaded();
   if (!kIsWeb) {
     await PushCallKitService.instance.initialize();

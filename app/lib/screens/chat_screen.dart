@@ -15,6 +15,7 @@ import '../services/contacts_service.dart';
 import '../services/e2ee_crypto.dart';
 import '../services/e2ee_service.dart';
 import '../services/file_saver_service.dart';
+import '../services/group_service.dart';
 import '../services/link_preview_service.dart';
 import '../services/media/recorded_media.dart';
 import '../services/media/video_note_recorder.dart';
@@ -24,6 +25,7 @@ import '../services/signaling_service.dart';
 import '../services/profile_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/emoji_panel.dart';
+import 'group_info_screen.dart';
 import '../widgets/link_widgets.dart';
 import '../widgets/media_message_bubbles.dart';
 import '../widgets/zymo_avatar.dart';
@@ -126,6 +128,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.changes.addListener(_onMessagesChanged);
     _contacts.changes.addListener(_onMessagesChanged);
     ProfileService.instance.changes.addListener(_onMessagesChanged);
+    GroupService.instance.changes.addListener(_onMessagesChanged);
     _e2ee.changes.addListener(_refreshPendingKey);
     _refreshPendingKey();
     _typingSub = _signaling.typingEvents.stream.listen(_onPeerTyping);
@@ -139,7 +142,22 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  /// Group chats use the key "g:<groupId>" instead of a Personal ID.
+  String? get _groupId => GroupService.idFromKey(widget.peerPersonalId);
+  bool get _isGroup => _groupId != null;
+  ZymoGroup? get _group => GroupService.instance.byId(_groupId);
+  bool get _canSend => !_isGroup || (_group?.hasMember(widget.myPersonalId) ?? false);
+
+  void _openGroupInfo() {
+    final id = _groupId;
+    if (id == null) return;
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => GroupInfoScreen(groupId: id, myPersonalId: widget.myPersonalId),
+    ));
+  }
+
   Future<void> _watchPresence() async {
+    if (_isGroup) return;
     final peer = widget.peerPersonalId;
     final res = await _signaling.watchPresence(peer);
     if (res != null && res['ok'] == true) _onPresence(res);
@@ -167,6 +185,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _onInputChanged(String text) {
+    if (_isGroup) return; // no "typing…" in groups
     final peer = widget.peerPersonalId;
     if (text.trim().isEmpty) {
       _stopTyping();
@@ -185,18 +204,19 @@ class _ChatScreenState extends State<ChatScreen> {
     _typingOffTimer?.cancel();
     if (_lastTypingSent.millisecondsSinceEpoch == 0) return;
     _lastTypingSent = DateTime.fromMillisecondsSinceEpoch(0);
-    _signaling.sendTyping(widget.peerPersonalId, false);
+    if (!_isGroup) _signaling.sendTyping(widget.peerPersonalId, false);
   }
 
   /// Blue ticks on the other side: tells the peer which of their messages I saw.
   Future<void> _sendReadReceipts() async {
     final peer = widget.peerPersonalId;
-    if (_storage.activeOpenPeerId != peer) return;
+    if (_isGroup || _storage.activeOpenPeerId != peer) return;
     final ids = await _storage.takeUnackedIncoming(peer);
     if (ids.isNotEmpty) _signaling.sendReceipt(peer, ids, 'read');
   }
 
   Future<void> _refreshPendingKey() async {
+    if (_isGroup) return;
     final peer = widget.peerPersonalId;
     final pending = await _e2ee.pendingKeyFor(peer);
     if (!mounted || peer != widget.peerPersonalId) return;
@@ -207,7 +227,9 @@ class _ChatScreenState extends State<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.peerPersonalId != widget.peerPersonalId) {
-      _signaling.sendTyping(oldWidget.peerPersonalId, false);
+      if (!GroupService.isGroupKey(oldWidget.peerPersonalId)) {
+        _signaling.sendTyping(oldWidget.peerPersonalId, false);
+      }
       _storage.setActivePeer(widget.peerPersonalId);
       _pendingPeerKey = null;
       _replyTo = null;
@@ -229,6 +251,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _storage.changes.removeListener(_onMessagesChanged);
     _contacts.changes.removeListener(_onMessagesChanged);
     ProfileService.instance.changes.removeListener(_onMessagesChanged);
+    GroupService.instance.changes.removeListener(_onMessagesChanged);
     _e2ee.changes.removeListener(_refreshPendingKey);
     _stopTyping();
     _typingSub?.cancel();
@@ -301,6 +324,7 @@ class _ChatScreenState extends State<ChatScreen> {
       id: _uuid.v4(),
       fromId: widget.myPersonalId,
       toId: widget.peerPersonalId,
+      groupId: _groupId,
       text: text,
       timestampMs: DateTime.now().millisecondsSinceEpoch,
       replyToId: reply?.id,
@@ -338,6 +362,7 @@ class _ChatScreenState extends State<ChatScreen> {
       id: _uuid.v4(),
       fromId: widget.myPersonalId,
       toId: widget.peerPersonalId,
+      groupId: _groupId,
       text: '',
       timestampMs: DateTime.now().millisecondsSinceEpoch,
       kind: kind,
@@ -411,7 +436,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final peers = <String>{
       ..._storage.getSummaries().map((c) => c.peerId),
       ..._contacts.getAll().map((c) => c.personalId),
-    }.where((id) => id != widget.myPersonalId).toList();
+    }.where((id) =>
+            id != widget.myPersonalId &&
+            (!GroupService.isGroupKey(id) || GroupService.instance.byKey(id) != null)).toList();
     if (peers.isEmpty) {
       _showSnack('No chats to forward to yet.');
       return;
@@ -431,7 +458,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ListTile(
                 leading: ZymoAvatar(personalId: id),
                 title: Text(_contacts.displayNameFor(id)),
-                subtitle: Text('ID $id'),
+                subtitle: Text(GroupService.isGroupKey(id) ? 'Group' : 'ID $id'),
                 onTap: () => Navigator.of(sheetContext).pop(id),
               ),
           ],
@@ -443,6 +470,7 @@ class _ChatScreenState extends State<ChatScreen> {
       id: _uuid.v4(),
       fromId: widget.myPersonalId,
       toId: target,
+      groupId: GroupService.idFromKey(target),
       text: msg.text,
       timestampMs: DateTime.now().millisecondsSinceEpoch,
       attachmentUrl: msg.attachmentUrl,
@@ -548,6 +576,17 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   /// "online", "typing…" or "last seen today at 09:41" for the header.
+  /// "You, Sara, Ali" under a group's name (tap for group info).
+  String _groupSubtitle() {
+    final g = _group;
+    if (g == null) return "You're no longer a member";
+    final names = [
+      for (final id in g.members)
+        if (id != widget.myPersonalId) _contacts.displayNameFor(id),
+    ];
+    return ['You', ...names].join(', ');
+  }
+
   String? _presenceLine() {
     if (_peerTyping) return 'typing…';
     if (_peerOnline == true) return 'online';
@@ -661,6 +700,7 @@ class _ChatScreenState extends State<ChatScreen> {
         id: _uuid.v4(),
         fromId: widget.myPersonalId,
         toId: widget.peerPersonalId,
+        groupId: _groupId,
         text: caption,
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         attachmentUrl: json['url'].toString(),
@@ -1720,6 +1760,31 @@ class _ChatScreenState extends State<ChatScreen> {
       !msg.text.contains('\n') &&
       msg.text.length <= 40;
 
+  /// In groups, the sender's name (in their colour) above their message.
+  Widget _withSender(String? senderId, Widget child) {
+    if (senderId == null) return child;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 3, bottom: 2),
+          child: Text(
+            _contacts.displayNameFor(senderId),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppTheme.avatarColorFor(senderId),
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+
   Widget _buildMessage(ChatMessage msg, {required bool isDark, bool firstInGroup = true}) {
     final isMe = msg.fromId == widget.myPersonalId;
     final bubbleColor = isMe
@@ -1777,7 +1842,9 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
-      child: jumbo > 0
+      child: _withSender(
+          _isGroup && !isMe && firstInGroup && jumbo == 0 && !msg.deleted ? msg.fromId : null,
+          jumbo > 0
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
@@ -1889,7 +1956,7 @@ class _ChatScreenState extends State<ChatScreen> {
             metaRow(),
           ],
         ],
-      ),
+      )),
     );
 
     // Reactions sit under the bubble, like WhatsApp.
@@ -1998,7 +2065,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 onChanged: (v) => setState(() => _searchQuery = v),
               )
-            : Row(
+            : GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _isGroup ? _openGroupInfo : null,
+          child: Row(
           children: [
             ZymoAvatar(personalId: widget.peerPersonalId, radius: 19),
             const SizedBox(width: 10),
@@ -2016,10 +2086,12 @@ class _ChatScreenState extends State<ChatScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: AlignmentDirectional.centerStart,
                     child: Text(
-                      _presenceLine() ??
-                          (hasSavedContact
-                              ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
-                              : '🔒 End-to-end encrypted'),
+                      _isGroup
+                          ? _groupSubtitle()
+                          : _presenceLine() ??
+                              (hasSavedContact
+                                  ? 'ID ${widget.peerPersonalId} • 🔒 Encrypted'
+                                  : '🔒 End-to-end encrypted'),
                       maxLines: 1,
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: _peerTyping
@@ -2033,6 +2105,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ],
+        ),
         ),
         actions: _searching
             ? [
@@ -2048,12 +2121,13 @@ class _ChatScreenState extends State<ChatScreen> {
             : [
           // A changed security code stays visible as a warning; otherwise it
           // lives in the menu, so the header has room for "last seen …".
-          if (_pendingPeerKey != null)
+          if (_pendingPeerKey != null && !_isGroup)
             IconButton(
               tooltip: 'Security code changed',
               icon: const Icon(Icons.gpp_maybe_outlined, size: 22, color: Colors.orange),
               onPressed: _showSecurityCodeDialog,
             ),
+          if (!_isGroup)
           IconButton(
             tooltip: 'Video Call',
             visualDensity: narrowHeader ? VisualDensity.compact : null,
@@ -2063,6 +2137,7 @@ class _ChatScreenState extends State<ChatScreen> {
               widget.onStartCall(widget.peerPersonalId, isVideo: true);
             },
           ),
+          if (!_isGroup)
           IconButton(
             tooltip: 'Voice Call',
             visualDensity: narrowHeader ? VisualDensity.compact : null,
@@ -2084,6 +2159,7 @@ class _ChatScreenState extends State<ChatScreen> {
             tooltip: 'More',
             onSelected: (value) {
               if (value == 'search') setState(() => _searching = true);
+              if (value == 'group') _openGroupInfo();
               if (value == 'contact') _showQuickSaveContactDialog();
               if (value == 'security') _showSecurityCodeDialog();
             },
@@ -2093,14 +2169,21 @@ class _ChatScreenState extends State<ChatScreen> {
                   value: 'search',
                   child: Text('Search'),
                 ),
-              PopupMenuItem(
-                value: 'contact',
-                child: Text(hasSavedContact ? 'Edit contact name' : 'Save to contacts'),
-              ),
-              const PopupMenuItem(
-                value: 'security',
-                child: Text('Verify security code'),
-              ),
+              if (_isGroup)
+                const PopupMenuItem(
+                  value: 'group',
+                  child: Text('Group info'),
+                )
+              else ...[
+                PopupMenuItem(
+                  value: 'contact',
+                  child: Text(hasSavedContact ? 'Edit contact name' : 'Save to contacts'),
+                ),
+                const PopupMenuItem(
+                  value: 'security',
+                  child: Text('Verify security code'),
+                ),
+              ],
             ],
           ),
           const SizedBox(width: 4),
@@ -2211,6 +2294,21 @@ class _ChatScreenState extends State<ChatScreen> {
               onClose: _dismissLinkPreview,
             ),
           if (_replyTo != null) _buildReplyBar(isDark),
+          if (!_canSend)
+            SafeArea(
+              top: false,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
+                child: Text(
+                  "You can't send messages to this group because you're no longer a member.",
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText),
+                ),
+              ),
+            ),
+          if (_canSend)
           SafeArea(
             top: false,
             // The emoji panel below takes care of the bottom edge.
@@ -2293,7 +2391,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
-          if (_showEmoji && !_recording)
+          if (_showEmoji && !_recording && _canSend)
             SafeArea(
               top: false,
               child: EmojiPanel(

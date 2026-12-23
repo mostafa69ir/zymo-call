@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'group_service.dart';
 import 'profile_service.dart';
 
 class ContactEntry {
@@ -80,6 +81,9 @@ class ContactsService {
   /// The name to show: my own name for this contact, else the name they gave
   /// themselves in their profile, else their ID (like WhatsApp).
   String displayNameFor(String personalId) {
+    if (GroupService.isGroupKey(personalId)) {
+      return GroupService.instance.nameForKey(personalId) ?? 'Group';
+    }
     final entry = _contacts[personalId.trim()];
     if (entry != null && entry.name.trim().isNotEmpty) {
       return entry.name.trim();
