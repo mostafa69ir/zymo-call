@@ -345,11 +345,33 @@ async function sendCallWakeupPush(
  * Dispatches a lightweight push notification when a direct chat message arrives
  * for an offline user (FCM for Android, Web Push for iOS PWA / desktop browsers).
  */
-async function sendChatMessagePush(targetProfile, { fromId, text, messageId }) {
+async function sendChatMessagePush(targetProfile, { fromId, text, messageId, enc, groupId, timestampMs }) {
   const preview = String(text || '').slice(0, 120);
   const results = {};
 
-  if (targetProfile.fcmToken && fcmEnabled && firebaseAdmin) {
+  // Newer Android apps: data only, with the sealed message when it fits in
+  // FCM's 4 KB, so the app can decrypt it and show a notification with Reply.
+  if (targetProfile.fcmToken && fcmEnabled && firebaseAdmin && targetProfile.chatDataPush) {
+    try {
+      const data = {
+        type: 'chat_message',
+        fromId: String(fromId),
+        messageId: String(messageId),
+        timestampMs: String(timestampMs || Date.now()),
+      };
+      if (groupId) data.groupId = String(groupId);
+      const sealed = enc ? JSON.stringify(enc) : '';
+      if (sealed && sealed.length < 3300) data.enc = sealed;
+      const msgId = await firebaseAdmin.messaging().send({
+        token: targetProfile.fcmToken,
+        android: { priority: 'high', ttl: 24 * 60 * 60 * 1000 },
+        data,
+      });
+      results.fcm = { sent: true, messageId: msgId, data: true };
+    } catch (err) {
+      results.fcm = { sent: false, reason: err.code || err.message };
+    }
+  } else if (targetProfile.fcmToken && fcmEnabled && firebaseAdmin) {
     try {
       const msgId = await firebaseAdmin.messaging().send({
         token: targetProfile.fcmToken,

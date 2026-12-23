@@ -11,6 +11,8 @@ import 'package:flutter_callkit_incoming/entities/notification_params.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:uuid/uuid.dart';
 
+import 'message_notifications.dart';
+
 class IncomingCallPayload {
   const IncomingCallPayload({
     required this.callUuid,
@@ -55,6 +57,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     );
   } else if (type == 'call_cancelled' && callUuid.isNotEmpty) {
     await FlutterCallkitIncoming.endCall(callUuid);
+  } else if (type == 'chat_message') {
+    // The app shows it itself: sender, text and a Reply box.
+    await MessageNotifications.showFromPush(Map<String, dynamic>.from(data));
   }
 }
 

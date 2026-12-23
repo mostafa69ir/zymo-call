@@ -16,6 +16,7 @@ import '../services/keep_alive_service.dart';
 import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
 import '../services/group_service.dart';
+import '../services/message_notifications.dart';
 import '../services/profile_service.dart';
 import '../services/push_callkit_service.dart';
 import '../services/recovery_service.dart';
@@ -64,7 +65,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   final SignalingService _signaling = SignalingService.instance;
   final PushCallKitService _pushCallKit = PushCallKitService.instance;
@@ -116,6 +117,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _contacts.changes.addListener(_refresh);
     ProfileService.instance.changes.addListener(_refresh);
     GroupService.instance.changes.addListener(_refresh);
+    WidgetsBinding.instance.addObserver(this);
+    MessageNotifications.openChatRequest.addListener(_onNotificationOpen);
+    // Opened by tapping a message notification before this screen existed.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onNotificationOpen());
     _callHistory.changes.addListener(_refresh);
     _recovery.changes.addListener(_loadRecoveryCode);
     _loadRecoveryCode();
@@ -497,6 +502,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _contacts.changes.removeListener(_refresh);
     ProfileService.instance.changes.removeListener(_refresh);
     GroupService.instance.changes.removeListener(_refresh);
+    WidgetsBinding.instance.removeObserver(this);
+    MessageNotifications.openChatRequest.removeListener(_onNotificationOpen);
     _callHistory.changes.removeListener(_refresh);
     _recovery.changes.removeListener(_loadRecoveryCode);
     _incomingRingTimeout?.cancel();
@@ -587,6 +594,19 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Side rail instead of the bottom bar: any window wider than a phone
   /// (desktop, tablet, browser), like WhatsApp Desktop.
   bool get _showRail => MediaQuery.of(context).size.width >= 600;
+
+  void _onNotificationOpen() {
+    final key = MessageNotifications.openChatRequest.value;
+    if (key == null || !mounted) return;
+    MessageNotifications.openChatRequest.value = null;
+    _openChat(key);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Replies sent from notifications while the app was in the background.
+    if (state == AppLifecycleState.resumed) MessageNotifications.drainOutbox();
+  }
 
   void _openChat(String peerId) {
     // Any window with the side rail keeps it: the chat opens beside it (next

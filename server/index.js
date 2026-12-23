@@ -384,6 +384,7 @@ function loadUsersFromDisk() {
             displayName: cleanProfileText(profile.displayName, 25),
             about: cleanProfileText(profile.about, 140),
             avatarVersion: Number(profile.avatarVersion) || null,
+            chatDataPush: profile.chatDataPush === true,
             updatedAt: profile.updatedAt || Date.now(),
           });
         }
@@ -417,6 +418,7 @@ function schedulePersistUsers() {
           displayName: profile.displayName || '',
           about: profile.about || '',
           avatarVersion: profile.avatarVersion || null,
+          chatDataPush: profile.chatDataPush === true,
           updatedAt: profile.updatedAt,
         };
       }
@@ -655,6 +657,66 @@ app.post('/api/profile/avatar', (req, res) => {
     console.error('[Profile] Avatar upload failed:', err.message);
     return res.status(500).json({ ok: false, error: 'UPLOAD_FAILED' });
   }
+});
+
+// --- Sending without a live connection -----------------------------------------
+// Used by the Android app to send a reply typed into a message notification
+// while the app itself is closed. Same rules as 'send-message' /
+// 'send-group-message': sealed envelopes only, owner device only.
+function relayEnvelope({ fromId, toId, groupId, id, enc, timestampMs }) {
+  const msg = groupId ? { id, fromId, toId, groupId, enc, timestampMs } : { id, fromId, toId, enc, timestampMs };
+  const live = liveSocketsFor(toId);
+  if (live.length > 0) {
+    for (const ts of live) ts.emit('new-message', msg);
+    return 'delivered';
+  }
+  let queue = offlineMessages.get(toId);
+  if (!queue) {
+    queue = [];
+    offlineMessages.set(toId, queue);
+  }
+  queue.push(msg);
+  if (queue.length > MAX_OFFLINE_MSGS_PER_USER) queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
+  schedulePersistOfflineMessages();
+  const targetProfile = users.get(toId);
+  if (targetProfile) {
+    sendChatMessagePush(targetProfile, { fromId, text: 'New message', messageId: id, enc, groupId, timestampMs }).catch(() => {});
+  }
+  return 'queued';
+}
+
+app.post('/api/chat/send', (req, res) => {
+  const fromId = String(req.get('x-zymo-personal-id') || '').trim();
+  const deviceId = String(req.get('x-zymo-device-id') || '').trim();
+  if (!isAuthenticated(fromId, deviceId)) return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED' });
+  if (!rateLimit(`msg:user:${fromId}`, 60, 60 * 1000)) return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+  const body = req.body || {};
+  const id = String(body.id || crypto.randomUUID()).slice(0, 64);
+  const timestampMs = Number(body.timestampMs || Date.now());
+  const groupId = body.groupId ? String(body.groupId) : null;
+
+  if (groupId) {
+    const g = groups.get(groupId);
+    if (!g || !g.members.includes(fromId)) return res.json({ ok: false, error: 'NOT_A_MEMBER' });
+    const envelopes = body.envelopes && typeof body.envelopes === 'object' ? body.envelopes : {};
+    let delivered = 0;
+    for (const toId of g.members) {
+      if (toId === fromId) continue;
+      const enc = sanitizeEnvelope(envelopes[toId]);
+      if (!enc) continue;
+      if (relayEnvelope({ fromId, toId, groupId: g.id, id, enc, timestampMs }) === 'delivered') delivered++;
+    }
+    return res.json({ ok: true, id, delivered });
+  }
+
+  const toId = String(body.toId || '').trim();
+  if (!PERSONAL_ID_REGEX.test(toId)) return res.json({ ok: false, error: 'INVALID_MESSAGE' });
+  const target = users.get(toId);
+  if (!target) return res.json({ ok: false, error: 'USER_NOT_FOUND' });
+  const enc = sanitizeEnvelope(body.enc);
+  if (!enc) return res.json({ ok: false, error: 'ENCRYPTION_REQUIRED' });
+  const result = relayEnvelope({ fromId, toId, id, enc, timestampMs });
+  return res.json({ ok: true, id, delivered: result === 'delivered' });
 });
 
 // --- Link previews (asked by the sender's app; see link_preview.js) ---
@@ -1136,6 +1198,11 @@ io.on('connection', (socket) => {
       displayName: base.displayName || '',
       about: base.about || '',
       avatarVersion: base.avatarVersion || null,
+      // Android 2.15+: chat pushes carry the sealed message and the app shows
+      // the notification itself (with Reply). Older apps get the plain one.
+      chatDataPush: Array.isArray(payload.pushFeatures)
+        ? payload.pushFeatures.includes('chat-data-v1')
+        : base.chatDataPush === true,
       updatedAt: Date.now(),
     };
 
@@ -1493,7 +1560,14 @@ io.on('connection', (socket) => {
       queued++;
       const targetProfile = users.get(toId);
       if (targetProfile) {
-        sendChatMessagePush(targetProfile, { fromId, text: 'New message', messageId: id }).catch(() => {});
+        sendChatMessagePush(targetProfile, {
+          fromId,
+          text: 'New message',
+          messageId: id,
+          enc,
+          groupId: g.id,
+          timestampMs,
+        }).catch(() => {});
       }
     }
     if (queued) schedulePersistOfflineMessages();
@@ -1570,6 +1644,8 @@ io.on('connection', (socket) => {
       fromId,
       text: previewText,
       messageId: id,
+      enc,
+      timestampMs,
     });
 
     if (typeof ack === 'function') ack({ ok: true, queued: true, id });

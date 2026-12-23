@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -201,6 +202,106 @@ class SecureMessaging {
       return _checkGroup(msg, outerGroupId: data['groupId']?.toString());
     } on E2eeException {
       return notice('🔒 This message could not be decrypted.');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Android notifications (app closed): no socket, no changes to saved keys.
+  // ---------------------------------------------------------------------------
+
+  /// Opens a message that came inside a push. Returns null when it can't be
+  /// shown safely (no saved key for the sender, or the key changed): the
+  /// notification then just says that a message arrived.
+  static Future<ChatMessage?> openPushedMessage(Map<String, dynamic> data, {required String myId}) async {
+    try {
+      final fromId = '${data['fromId'] ?? ''}';
+      final raw = data['enc'];
+      final enc = raw is String ? jsonDecode(raw) : raw;
+      if (enc is! Map) return null;
+      final envelope = Map<String, dynamic>.from(enc);
+      final pinned = await _e2ee.pinnedKeyFor(fromId);
+      if (pinned == null || pinned != envelope['spk']) return null;
+      final payload = await E2eeCrypto.open(
+        recipientIdentity: await _e2ee.identity,
+        fromId: fromId,
+        toId: myId,
+        envelope: envelope,
+      );
+      final msg = _fromPayload(
+        payload,
+        id: '${data['messageId'] ?? data['id'] ?? ''}',
+        fromId: fromId,
+        toId: myId,
+        timestampMs: int.tryParse('${data['timestampMs']}') ?? DateTime.now().millisecondsSinceEpoch,
+      );
+      final gid = msg.groupId;
+      if (gid != null) {
+        final group = GroupService.instance.byId(gid);
+        final outer = data['groupId']?.toString();
+        if (group == null || !group.hasMember(fromId) || (outer != null && outer != gid)) {
+          return _withoutGroup(msg);
+        }
+      }
+      return msg;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Seals [msg] with saved keys only and sends it over HTTPS
+  /// (/api/chat/send). For replies typed into a notification while the app is
+  /// closed. Returns an error, or null when sent.
+  static Future<String?> sendWithoutSocket(ChatMessage msg, Map<String, String> authHeaders) async {
+    try {
+      final identity = await _e2ee.identity;
+      final payload = _toPayload(msg);
+      final Map<String, dynamic> body;
+      if (msg.groupId != null) {
+        final group = GroupService.instance.byId(msg.groupId);
+        if (group == null || !group.hasMember(msg.fromId)) return 'Not in this group any more.';
+        final envelopes = <String, Map<String, dynamic>>{};
+        for (final member in group.members) {
+          if (member == msg.fromId) continue;
+          final key = await _e2ee.pinnedKeyFor(member);
+          if (key == null) continue;
+          envelopes[member] = await E2eeCrypto.seal(
+            senderIdentity: identity,
+            fromId: msg.fromId,
+            toId: member,
+            recipientKeyB64: key,
+            payload: payload,
+          );
+        }
+        if (envelopes.isEmpty) return 'Open the app to send this message.';
+        body = {'groupId': msg.groupId, 'id': msg.id, 'timestampMs': msg.timestampMs, 'envelopes': envelopes};
+      } else {
+        final key = await _e2ee.pinnedKeyFor(msg.toId);
+        if (key == null) return 'Open the app to send this message.';
+        body = {
+          'toId': msg.toId,
+          'id': msg.id,
+          'timestampMs': msg.timestampMs,
+          'enc': await E2eeCrypto.seal(
+            senderIdentity: identity,
+            fromId: msg.fromId,
+            toId: msg.toId,
+            recipientKeyB64: key,
+            payload: payload,
+          ),
+        };
+      }
+      final res = await http
+          .post(
+            Uri.parse('${WebRtcConfig.signalingServerUrl}/api/chat/send'),
+            headers: {'Content-Type': 'application/json', ...authHeaders},
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return 'Not sent (${res.statusCode}).';
+      final json = jsonDecode(res.body) as Map<String, dynamic>;
+      return json['ok'] == true ? null : 'Not sent (${json['error']}).';
+    } catch (e) {
+      return 'Not sent. Check your internet.';
     }
   }
 

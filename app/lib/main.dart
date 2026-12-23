@@ -11,6 +11,7 @@ import 'services/contacts_service.dart';
 import 'services/push_callkit_service.dart';
 import 'services/ringtone_service.dart';
 import 'services/group_service.dart';
+import 'services/message_notifications.dart';
 import 'services/profile_service.dart';
 import 'services/signaling_service.dart';
 import 'services/user_identity_service.dart';
@@ -35,6 +36,8 @@ Future<void> main() async {
   await CallHistoryService.instance.ensureLoaded();
   if (!kIsWeb) {
     await PushCallKitService.instance.initialize();
+    await MessageNotifications.init();
+    await MessageNotifications.drainOutbox();
   }
   runApp(const ZymoCallApp());
 }
