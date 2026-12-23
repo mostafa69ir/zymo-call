@@ -40,12 +40,17 @@ mixin _MediaPlayback<T extends StatefulWidget> on State<T> {
   bool loading = false;
   bool failed = false;
 
+  /// What the player said went wrong (shown small, to help find the cause).
+  String? errorText;
+
   String get mediaId;
   String get mediaMime;
   int? get mediaDurationMs;
   Future<Uint8List> Function() get loadBytes;
 
   Future<void> togglePlay() async {
+    // After an error, start over with a fresh player on the next tap.
+    if (failed && controller != null) disposePlayback();
     final c = controller;
     if (c != null) {
       if (c.value.isPlaying) {
@@ -64,6 +69,7 @@ mixin _MediaPlayback<T extends StatefulWidget> on State<T> {
     setState(() {
       loading = true;
       failed = false;
+      errorText = null;
     });
     try {
       var bytes = await loadBytes();
@@ -84,15 +90,27 @@ mixin _MediaPlayback<T extends StatefulWidget> on State<T> {
       controller = created;
       _NowPlaying.take(created);
       await created.play();
-    } catch (_) {
+    } catch (e) {
       failed = true;
+      errorText = _describe(e);
     }
     if (mounted) setState(() => loading = false);
+  }
+
+  static String _describe(Object e) {
+    final s = e.toString();
+    return s.length > 120 ? '${s.substring(0, 120)}…' : s;
   }
 
   void _onTick() {
     final c = controller;
     if (c == null || !mounted) return;
+    if (c.value.hasError && !failed) {
+      // e.g. the browser can't decode this file, or refused to start sound.
+      failed = true;
+      errorText = c.value.errorDescription;
+      debugPrint('[Media] ${widget.runtimeType} $mediaId ($mediaMime): ${c.value.errorDescription}');
+    }
     // Back to the start when it ends, ready to play again.
     if (!c.value.isPlaying &&
         c.value.duration > Duration.zero &&
@@ -156,7 +174,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble>
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    final playing = c?.value.isPlaying ?? false;
+    final playing = !failed && (c?.value.isPlaying ?? false);
     final total = (c != null && c.value.duration > Duration.zero)
         ? c.value.duration
         : Duration(milliseconds: widget.durationMs ?? 0);
@@ -219,11 +237,15 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble>
                     children: [
                       Icon(Icons.mic_rounded, size: 14, color: widget.metaColor),
                       const SizedBox(width: 3),
-                      Text(
-                        failed
-                            ? 'Could not play'
-                            : formatMediaDuration(playing || position > Duration.zero ? position : total),
-                        style: TextStyle(fontSize: 11.5, color: widget.metaColor),
+                      Flexible(
+                        child: Text(
+                          failed
+                              ? 'Could not play${errorText == null ? '' : ': $errorText'}'
+                              : formatMediaDuration(playing || position > Duration.zero ? position : total),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: widget.metaColor),
+                        ),
                       ),
                     ],
                   ),
@@ -277,8 +299,8 @@ class _VideoNoteBubbleState extends State<VideoNoteBubble> with _MediaPlayback<V
   @override
   Widget build(BuildContext context) {
     final c = controller;
-    final VideoPlayerController? ready = (c != null && c.value.isInitialized) ? c : null;
-    final playing = c?.value.isPlaying ?? false;
+    final VideoPlayerController? ready = (c != null && c.value.isInitialized && !failed) ? c : null;
+    final playing = !failed && (c?.value.isPlaying ?? false);
     final total = ready != null && ready.value.duration > Duration.zero
         ? ready.value.duration
         : Duration(milliseconds: widget.durationMs ?? 0);
@@ -341,10 +363,14 @@ class _VideoNoteBubbleState extends State<VideoNoteBubble> with _MediaPlayback<V
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)),
+                constraints: BoxConstraints(maxWidth: size * 0.8),
                 child: Text(
                   failed
-                      ? 'Could not play'
+                      ? 'Could not play${errorText == null ? '' : ': $errorText'}'
                       : formatMediaDuration(playing || position > Duration.zero ? position : total),
+                  maxLines: 3,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white, fontSize: 11.5),
                 ),
               ),
