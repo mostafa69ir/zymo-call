@@ -713,6 +713,10 @@ app.use(
     index: false,
     dotfiles: 'deny',
     setHeaders: (res, filePath) => {
+      // Attachments are encrypted blobs: any of our addresses (call / web /
+      // app.zymoweb.com) may download them.
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       const ext = path.extname(filePath).toLowerCase();

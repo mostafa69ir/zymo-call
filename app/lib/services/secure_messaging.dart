@@ -148,7 +148,10 @@ class SecureMessaging {
 
   /// Downloads and decrypts an encrypted attachment.
   static Future<Uint8List> downloadAttachment(ChatMessage msg) async {
-    final response = await http.get(Uri.parse(msg.attachmentUrl!));
+    // Same address the app was opened from (e.g. web.zymoweb.com in Iran), so
+    // the download isn't blocked as a cross-site request.
+    final url = WebRtcConfig.ownFileUrl(msg.attachmentUrl) ?? msg.attachmentUrl!;
+    final response = await http.get(Uri.parse(url));
     if (response.statusCode != 200) {
       throw Exception('Download failed (${response.statusCode})');
     }
