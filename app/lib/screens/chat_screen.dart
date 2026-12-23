@@ -28,6 +28,7 @@ import '../widgets/emoji_panel.dart';
 import 'group_info_screen.dart';
 import '../widgets/link_widgets.dart';
 import '../widgets/media_message_bubbles.dart';
+import '../widgets/no_browser_menu.dart';
 import '../widgets/zymo_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -2044,11 +2045,15 @@ class _ChatScreenState extends State<ChatScreen> {
           child: Icon(Icons.reply_rounded, color: AppTheme.emerald),
         ),
       ),
-      child: GestureDetector(
-        onLongPress: () => _showMessageActions(msg),
-        child: Align(
-          alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-          child: content,
+      child: NoBrowserMenu(
+        child: GestureDetector(
+          onLongPress: () => _showMessageActions(msg),
+          // Right-click on a computer opens the same actions.
+          onSecondaryTap: () => _showMessageActions(msg),
+          child: Align(
+            alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+            child: content,
+          ),
         ),
       ),
     );
