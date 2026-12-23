@@ -28,6 +28,7 @@ import '../widgets/emoji_panel.dart';
 import 'group_info_screen.dart';
 import '../widgets/link_widgets.dart';
 import '../widgets/media_message_bubbles.dart';
+import '../widgets/no_browser_menu.dart';
 import '../widgets/zymo_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -147,6 +148,40 @@ class _ChatScreenState extends State<ChatScreen> {
   bool get _isGroup => _groupId != null;
   ZymoGroup? get _group => GroupService.instance.byId(_groupId);
   bool get _canSend => !_isGroup || (_group?.hasMember(widget.myPersonalId) ?? false);
+
+  /// Removes this chat's messages from this device (like WhatsApp's "Clear
+  /// chat" / "Delete chat"); the other person keeps theirs.
+  Future<void> _deleteChat({required bool close}) async {
+    final name = _contacts.displayNameFor(widget.peerPersonalId);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(close ? 'Delete this chat?' : 'Clear this chat?'),
+        content: Text(
+          close
+              ? 'All messages with $name will be removed from this device and the chat leaves your list.'
+              : 'All messages with $name will be removed from this device.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(close ? 'Delete chat' : 'Clear chat'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _attachmentCache.clear();
+    await _storage.deleteConversation(widget.peerPersonalId);
+    if (!mounted || !close) return;
+    if (widget.onBack != null) {
+      widget.onBack!();
+    } else if (!widget.embedded) {
+      Navigator.of(context).maybePop();
+    }
+  }
 
   void _openGroupInfo() {
     final id = _groupId;
@@ -2010,11 +2045,15 @@ class _ChatScreenState extends State<ChatScreen> {
           child: Icon(Icons.reply_rounded, color: AppTheme.emerald),
         ),
       ),
-      child: GestureDetector(
-        onLongPress: () => _showMessageActions(msg),
-        child: Align(
-          alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-          child: content,
+      child: NoBrowserMenu(
+        child: GestureDetector(
+          onLongPress: () => _showMessageActions(msg),
+          // Right-click on a computer opens the same actions.
+          onSecondaryTap: () => _showMessageActions(msg),
+          child: Align(
+            alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+            child: content,
+          ),
         ),
       ),
     );
@@ -2160,6 +2199,8 @@ class _ChatScreenState extends State<ChatScreen> {
             onSelected: (value) {
               if (value == 'search') setState(() => _searching = true);
               if (value == 'group') _openGroupInfo();
+              if (value == 'clear') _deleteChat(close: false);
+              if (value == 'delete') _deleteChat(close: true);
               if (value == 'contact') _showQuickSaveContactDialog();
               if (value == 'security') _showSecurityCodeDialog();
             },
@@ -2184,6 +2225,14 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: Text('Verify security code'),
                 ),
               ],
+              const PopupMenuItem(
+                value: 'clear',
+                child: Text('Clear chat'),
+              ),
+              const PopupMenuItem(
+                value: 'delete',
+                child: Text('Delete chat', style: TextStyle(color: Colors.redAccent)),
+              ),
             ],
           ),
           const SizedBox(width: 4),

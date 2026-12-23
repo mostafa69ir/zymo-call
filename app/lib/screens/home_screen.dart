@@ -27,6 +27,7 @@ import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recovery_code_dialog.dart';
+import '../widgets/no_browser_menu.dart';
 import '../widgets/zymo_avatar.dart';
 import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
@@ -1405,10 +1406,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         _isWideLayout && _selectedDesktopChatPeerId == conv.peerId;
                     final fromMe = conv.lastFromId == widget.personalId;
 
-                    return InkWell(
+                    return NoBrowserMenu(
+                      child: InkWell(
                       onTap: () => _openChat(conv.peerId),
                       onLongPress: () => _showChatActions(conv),
-                      onSecondaryTap: () => _showChatActions(conv),
+                      // Right-click (computer): a small menu at the mouse.
+                      onSecondaryTapDown: (d) => _showChatActions(conv, at: d.globalPosition),
                       child: Container(
                         color: isSelected
                             ? (isDark
@@ -1526,6 +1529,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ],
                         ),
                       ),
+                    ),
                     );
                   },
                 ),
@@ -1535,9 +1539,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Long-press (or right-click) a chat: pin, favourite, read state, delete.
-  Future<void> _showChatActions(ConversationSummary conv) async {
+  Future<void> _showChatActions(ConversationSummary conv, {Offset? at}) async {
     final name = _contacts.displayNameFor(conv.peerId);
-    final action = await showModalBottomSheet<String>(
+    final action = at != null
+        ? await _chatActionsMenu(conv, at)
+        : await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (sheetContext) => SafeArea(
@@ -1574,6 +1580,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (action == null || !mounted) return;
     switch (action) {
+      case 'open':
+        _openChat(conv.peerId);
       case 'pin':
         final ok = await _chatStorage.setPinned(conv.peerId, !conv.pinned);
         if (!ok) _showSnackBar('You can only pin up to 3 chats.');
@@ -1609,6 +1617,37 @@ class _HomeScreenState extends State<HomeScreen> {
           await _chatStorage.deleteConversation(conv.peerId);
         }
     }
+  }
+
+  /// Right-click menu next to the mouse (computers), like WhatsApp Desktop.
+  Future<String?> _chatActionsMenu(ConversationSummary conv, Offset at) {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    PopupMenuItem<String> item(String value, IconData icon, String text, {Color? color}) => PopupMenuItem(
+          value: value,
+          height: 40,
+          child: Row(
+            children: [
+              Icon(icon, size: 20, color: color),
+              const SizedBox(width: 12),
+              Text(text, style: TextStyle(color: color)),
+            ],
+          ),
+        );
+    return showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & overlay.size),
+      items: [
+        item('open', Icons.chat_outlined, 'Open chat'),
+        item('pin', conv.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+            conv.pinned ? 'Unpin chat' : 'Pin chat'),
+        item('favorite', conv.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            conv.favorite ? 'Remove from favorites' : 'Add to favorites'),
+        item('read', conv.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+            conv.unreadCount > 0 ? 'Mark as read' : 'Mark as unread'),
+        const PopupMenuDivider(),
+        item('delete', Icons.delete_outline_rounded, 'Delete chat', color: Colors.redAccent),
+      ],
+    );
   }
 
   Widget _buildCallsTab(bool isDark) {
