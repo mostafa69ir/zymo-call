@@ -283,8 +283,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
 
     // The preview goes with the message only if its link is still in it.
-    final preview = _composerPreview != null && text.contains(
-            _composerPreview!.url.replaceFirst(RegExp(r'^https://(?=www\.)'), ''))
+    final preview = _composerPreview != null &&
+            LinkPreviewService.findLinks(text).any((l) => l.url == _composerPreview!.url)
         ? _composerPreview
         : null;
     _inputController.clear();
