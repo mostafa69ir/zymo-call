@@ -25,4 +25,16 @@ class LogoutService {
     await prefs.clear();
     await AppRestart.restart();
   }
+
+  /// After the account was deleted on the server: wipe this device and start
+  /// over at the "choose your ID" screen (no server call; the ID is gone).
+  static Future<void> wipeAndRestart() async {
+    await SignalingService.instance.logout();
+    await KeepAliveService.stopCall();
+    await KeepAliveService.stop();
+    if (!kIsWeb) await PushCallKitService.instance.endAllCalls();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    await AppRestart.restart();
+  }
 }

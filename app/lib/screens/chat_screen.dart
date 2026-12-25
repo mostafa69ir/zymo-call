@@ -14,6 +14,7 @@ import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/e2ee_crypto.dart';
 import '../services/e2ee_service.dart';
+import '../services/block_service.dart';
 import '../services/file_saver_service.dart';
 import '../services/group_service.dart';
 import '../services/message_notifications.dart';
@@ -30,6 +31,7 @@ import 'group_info_screen.dart';
 import '../widgets/link_widgets.dart';
 import '../widgets/media_message_bubbles.dart';
 import '../widgets/no_browser_menu.dart';
+import '../widgets/report_dialog.dart';
 import '../widgets/zymo_avatar.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -132,6 +134,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _contacts.changes.addListener(_onMessagesChanged);
     ProfileService.instance.changes.addListener(_onMessagesChanged);
     GroupService.instance.changes.addListener(_onMessagesChanged);
+    BlockService.instance.changes.addListener(_onMessagesChanged);
     _e2ee.changes.addListener(_refreshPendingKey);
     _refreshPendingKey();
     _typingSub = _signaling.typingEvents.stream.listen(_onPeerTyping);
@@ -150,6 +153,45 @@ class _ChatScreenState extends State<ChatScreen> {
   bool get _isGroup => _groupId != null;
   ZymoGroup? get _group => GroupService.instance.byId(_groupId);
   bool get _canSend => !_isGroup || (_group?.hasMember(widget.myPersonalId) ?? false);
+  bool get _isBlocked => !_isGroup && BlockService.instance.isBlocked(widget.peerPersonalId);
+
+  Future<void> _toggleBlock() async {
+    final name = _contacts.displayNameFor(widget.peerPersonalId);
+    final block = !_isBlocked;
+    if (block) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Block $name?'),
+          content: const Text(
+            "Blocked people can't call you or send you messages, and won't see when you're online. "
+            "They aren't told that you blocked them.",
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Block'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    final error = await BlockService.instance.setBlocked(widget.peerPersonalId, block);
+    if (!mounted) return;
+    _showSnack(error ?? (block ? '$name is blocked' : '$name is unblocked'));
+  }
+
+  void _report() {
+    showReportDialog(
+      context,
+      target: widget.peerPersonalId,
+      name: _contacts.displayNameFor(widget.peerPersonalId),
+      recent: _storage.messagesFor(widget.peerPersonalId),
+    );
+  }
 
   /// Removes this chat's messages from this device (like WhatsApp's "Clear
   /// chat" / "Delete chat"); the other person keeps theirs.
@@ -290,6 +332,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _contacts.changes.removeListener(_onMessagesChanged);
     ProfileService.instance.changes.removeListener(_onMessagesChanged);
     GroupService.instance.changes.removeListener(_onMessagesChanged);
+    BlockService.instance.changes.removeListener(_onMessagesChanged);
     _e2ee.changes.removeListener(_refreshPendingKey);
     _stopTyping();
     _typingSub?.cancel();
@@ -2169,7 +2212,7 @@ class _ChatScreenState extends State<ChatScreen> {
               icon: const Icon(Icons.gpp_maybe_outlined, size: 22, color: Colors.orange),
               onPressed: _showSecurityCodeDialog,
             ),
-          if (!_isGroup)
+          if (!_isGroup && !_isBlocked)
           IconButton(
             tooltip: 'Video Call',
             visualDensity: narrowHeader ? VisualDensity.compact : null,
@@ -2179,7 +2222,7 @@ class _ChatScreenState extends State<ChatScreen> {
               widget.onStartCall(widget.peerPersonalId, isVideo: true);
             },
           ),
-          if (!_isGroup)
+          if (!_isGroup && !_isBlocked)
           IconButton(
             tooltip: 'Voice Call',
             visualDensity: narrowHeader ? VisualDensity.compact : null,
@@ -2202,6 +2245,8 @@ class _ChatScreenState extends State<ChatScreen> {
             onSelected: (value) {
               if (value == 'search') setState(() => _searching = true);
               if (value == 'group') _openGroupInfo();
+              if (value == 'block') _toggleBlock();
+              if (value == 'report') _report();
               if (value == 'clear') _deleteChat(close: false);
               if (value == 'delete') _deleteChat(close: true);
               if (value == 'contact') _showQuickSaveContactDialog();
@@ -2231,6 +2276,15 @@ class _ChatScreenState extends State<ChatScreen> {
               const PopupMenuItem(
                 value: 'clear',
                 child: Text('Clear chat'),
+              ),
+              if (!_isGroup)
+                PopupMenuItem(
+                  value: 'block',
+                  child: Text(_isBlocked ? 'Unblock' : 'Block'),
+                ),
+              const PopupMenuItem(
+                value: 'report',
+                child: Text('Report'),
               ),
               const PopupMenuItem(
                 value: 'delete',
@@ -2346,6 +2400,24 @@ class _ChatScreenState extends State<ChatScreen> {
               onClose: _dismissLinkPreview,
             ),
           if (_replyTo != null) _buildReplyBar(isDark),
+          if (_isBlocked)
+            SafeArea(
+              top: false,
+              child: Material(
+                color: isDark ? AppTheme.darkCard : AppTheme.lightScaffold,
+                child: InkWell(
+                  onTap: _toggleBlock,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      'You blocked ${_contacts.displayNameFor(widget.peerPersonalId)}. Tap to unblock.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: isDark ? AppTheme.darkSecondaryText : AppTheme.lightSecondaryText),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (!_canSend)
             SafeArea(
               top: false,
@@ -2360,7 +2432,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             ),
-          if (_canSend)
+          if (_canSend && !_isBlocked)
           SafeArea(
             top: false,
             // The emoji panel below takes care of the bottom edge.
@@ -2443,7 +2515,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
-          if (_showEmoji && !_recording && _canSend)
+          if (_showEmoji && !_recording && _canSend && !_isBlocked)
             SafeArea(
               top: false,
               child: EmojiPanel(

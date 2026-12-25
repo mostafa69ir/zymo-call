@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../services/recovery_service.dart';
 import '../services/signaling_service.dart';
+import '../services/terms_service.dart';
 import '../services/user_identity_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/zymo_logo.dart';
@@ -45,7 +46,14 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
     });
   }
 
+  bool _agreed = false;
+
   Future<void> _save() async {
+    if (!_agreed) {
+      setState(() => _errorText = 'Please agree to the Terms of Use first.');
+      return;
+    }
+    await TermsService.accept();
     final value = _controller.text.trim();
     if (!UserIdentityService.isValidPersonalId(value)) {
       setState(() {
@@ -238,7 +246,26 @@ class _SetupIdScreenState extends State<SetupIdScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 14),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Checkbox(
+                            value: _agreed,
+                            onChanged: (v) => setState(() {
+                              _agreed = v ?? false;
+                              if (_agreed) _errorText = null;
+                            }),
+                          ),
+                          const Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(top: 12),
+                              child: TermsText(prefix: 'I agree to the '),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
                       FilledButton(
                         onPressed: _saving ? null : _save,
                         style: FilledButton.styleFrom(

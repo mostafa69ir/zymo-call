@@ -246,6 +246,8 @@ class SignalingService {
       if (data is Map) onReceipt?.call(Map<String, dynamic>.from(data));
     });
 
+    _socket!.on('account-deleted', (_) => onAccountDeleted?.call());
+
     _socket!.on('group-updated', (data) {
       if (data is Map) groupEvents.add(Map<String, dynamic>.from(data));
     });
@@ -500,6 +502,15 @@ class SignalingService {
       'timestampMs': timestampMs,
       'enc': envelope,
     });
+  }
+
+  /// Called when this ID was deleted from another of its devices.
+  void Function()? onAccountDeleted;
+
+  /// Any request with a reply (block, report, delete account…), or null
+  /// when offline.
+  Future<Map<String, dynamic>?> request(String event, Map<String, dynamic> data) {
+    return _request(event, data, timeout: const Duration(seconds: 12));
   }
 
   /// Group requests (create-group, get-groups, update-group, …): the
