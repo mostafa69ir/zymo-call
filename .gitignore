@@ -39,3 +39,5 @@ dist/
 server/link_preview_secret.txt
 server/groups.json
 server/reports.json
+server/admin_token.txt
+server/banned.json
