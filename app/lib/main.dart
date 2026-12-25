@@ -139,7 +139,12 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     };
   }
 
+  // Accepting from the call notification can arrive twice (the event, and
+  // again as an "active call" when the tap relaunches the app).
+  final Set<String> _acceptedRooms = <String>{};
+
   void _acceptAndJoinCall(IncomingCallPayload payload, String myPersonalId) {
+    if (!_acceptedRooms.add(payload.roomId) || CallScreen.isOpenFor(payload.roomId)) return;
     SignalingService.instance.acceptCall(
       callerId: payload.callerId,
       targetId: myPersonalId,
@@ -149,6 +154,7 @@ class _ZymoCallAppState extends State<ZymoCallApp> {
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (CallScreen.isOpenFor(payload.roomId)) return;
       rootNavigatorKey.currentState?.push(
         MaterialPageRoute(
           builder: (_) => CallScreen(

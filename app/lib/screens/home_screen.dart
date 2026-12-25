@@ -1251,6 +1251,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String? peerPersonalId,
     bool isVideoCall = true,
   }) {
+    if (CallScreen.isOpenFor(roomId)) return; // already in this call
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => CallScreen(

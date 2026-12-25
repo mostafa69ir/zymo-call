@@ -2276,6 +2276,13 @@ io.on('connection', (socket) => {
     const room = callRooms.get(roomId);
     // Only the person who was actually called can accept.
     if (!targetId || !room || room.targetId !== targetId) return;
+    // A second "accepted" (the phone relaunched by the call notification, a
+    // retry) must not make the caller open the call twice.
+    if (room.accepted) {
+      console.log(`[Call] Ignored repeated accept by ${targetId} (room=${roomId})`);
+      return;
+    }
+    room.accepted = true;
     const pending = clearPendingCall(roomId);
     const callerId = room.callerId;
     const callUuid = String((pending && pending.callUuid) || payload.callUuid || '');
