@@ -38,3 +38,4 @@ Thumbs.db
 dist/
 server/link_preview_secret.txt
 server/groups.json
+server/reports.json

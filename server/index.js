@@ -295,6 +295,65 @@ function schedulePersistOfflineMessages() {
   }, 500);
 }
 
+// --- Blocking, reports, account deletion -------------------------------------------
+const REPORTS_PATH = path.join(__dirname, 'reports.json');
+
+/// True when [ownerId] has blocked [otherId]: [otherId]'s messages, calls,
+/// typing and presence don't reach [ownerId] (and [otherId] isn't told).
+function hasBlocked(ownerId, otherId) {
+  const p = users.get(ownerId);
+  return !!(p && Array.isArray(p.blocked) && p.blocked.includes(otherId));
+}
+
+function saveReport(report) {
+  let all = [];
+  try {
+    if (fs.existsSync(REPORTS_PATH)) all = JSON.parse(fs.readFileSync(REPORTS_PATH, 'utf8'));
+    if (!Array.isArray(all)) all = [];
+  } catch (_) {
+    all = [];
+  }
+  all.push(report);
+  if (all.length > 5000) all = all.slice(all.length - 5000);
+  try {
+    fs.writeFileSync(REPORTS_PATH, JSON.stringify(all, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Reports] Could not save report:', err.message);
+  }
+}
+
+/// Removes an ID and everything the server keeps for it.
+function deleteAccount(personalId) {
+  users.delete(personalId);
+  offlineMessages.delete(personalId);
+  schedulePersistOfflineMessages();
+  for (const ext of ['png', 'jpg']) {
+    try {
+      fs.unlinkSync(avatarPath(personalId, ext));
+    } catch (_) {}
+  }
+  for (const g of [...groups.values()]) {
+    if (!g.members.includes(personalId)) continue;
+    g.members = g.members.filter((m) => m !== personalId);
+    g.admins = g.admins.filter((m) => m !== personalId);
+    g.updatedAt = Date.now();
+    if (g.members.length === 0) {
+      groups.delete(g.id);
+    } else {
+      if (g.admins.length === 0) g.admins = [g.members[0]];
+      broadcastGroup(g, g.members);
+    }
+  }
+  schedulePersistGroups();
+  for (const p of users.values()) {
+    if (Array.isArray(p.blocked) && p.blocked.includes(personalId)) {
+      p.blocked = p.blocked.filter((b) => b !== personalId);
+    }
+  }
+  schedulePersistUsers();
+  console.log(`[Account] ID ${personalId} deleted by its owner`);
+}
+
 // --- Groups ---------------------------------------------------------------------
 // The server only knows a group's name and who is in it. Messages are still
 // end-to-end encrypted: the sender's app seals one copy per member, and the
@@ -385,6 +444,7 @@ function loadUsersFromDisk() {
             about: cleanProfileText(profile.about, 140),
             avatarVersion: Number(profile.avatarVersion) || null,
             chatDataPush: profile.chatDataPush === true,
+            blocked: Array.isArray(profile.blocked) ? profile.blocked.filter((b) => PERSONAL_ID_REGEX.test(b)).slice(0, 1000) : [],
             updatedAt: profile.updatedAt || Date.now(),
           });
         }
@@ -419,6 +479,7 @@ function schedulePersistUsers() {
           about: profile.about || '',
           avatarVersion: profile.avatarVersion || null,
           chatDataPush: profile.chatDataPush === true,
+          blocked: profile.blocked || [],
           updatedAt: profile.updatedAt,
         };
       }
@@ -715,6 +776,7 @@ app.post('/api/chat/send', (req, res) => {
   if (!target) return res.json({ ok: false, error: 'USER_NOT_FOUND' });
   const enc = sanitizeEnvelope(body.enc);
   if (!enc) return res.json({ ok: false, error: 'ENCRYPTION_REQUIRED' });
+  if (hasBlocked(toId, fromId)) return res.json({ ok: true, id, delivered: false });
   const result = relayEnvelope({ fromId, toId, id, enc, timestampMs });
   return res.json({ ok: true, id, delivered: result === 'delivered' });
 });
@@ -1048,7 +1110,9 @@ function notifyPresence(personalId) {
   const online = liveSocketsFor(personalId).length > 0;
   const update = { personalId, online, lastSeenMs: (profile && profile.lastSeenMs) || null };
   for (const s of io.sockets.sockets.values()) {
-    if (s.connected && s.data.watching === personalId) s.emit('presence', update);
+    if (s.connected && s.data.watching === personalId && !hasBlocked(personalId, String(s.data.personalId))) {
+      s.emit('presence', update);
+    }
   }
 }
 
@@ -1200,6 +1264,7 @@ io.on('connection', (socket) => {
       avatarVersion: base.avatarVersion || null,
       // Android 2.15+: chat pushes carry the sealed message and the app shows
       // the notification itself (with Reply). Older apps get the plain one.
+      blocked: Array.isArray(base.blocked) ? base.blocked : [],
       chatDataPush: Array.isArray(payload.pushFeatures)
         ? payload.pushFeatures.includes('chat-data-v1')
         : base.chatDataPush === true,
@@ -1284,6 +1349,7 @@ io.on('connection', (socket) => {
     const toId = String((payload && payload.toId) || '').trim();
     if (!fromId || !PERSONAL_ID_REGEX.test(toId)) return;
     if (!rateLimit(`typing:user:${fromId}`, 60, 60 * 1000)) return;
+    if (hasBlocked(toId, fromId)) return;
     const update = { fromId, on: Boolean(payload && payload.on) };
     for (const ts of liveSocketsFor(toId)) ts.emit('typing', update);
   });
@@ -1323,11 +1389,13 @@ io.on('connection', (socket) => {
     }
     socket.data.watching = personalId;
     const profile = users.get(personalId);
+    // Someone who blocked you never shows as online or "last seen".
+    const hidden = hasBlocked(personalId, String(socket.data.personalId));
     ack({
       ok: true,
       personalId,
-      online: liveSocketsFor(personalId).length > 0,
-      lastSeenMs: (profile && profile.lastSeenMs) || null,
+      online: !hidden && liveSocketsFor(personalId).length > 0,
+      lastSeenMs: hidden ? null : (profile && profile.lastSeenMs) || null,
     });
   });
 
@@ -1399,6 +1467,70 @@ io.on('connection', (socket) => {
     if (typeof ack === 'function') ack(obj);
   };
   const me = () => String(socket.data.personalId || '').trim();
+
+  // ---- Block / report / delete account ----
+  socket.on('get-blocked', (_payload, ack) => {
+    const p = users.get(me());
+    if (!p) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    reply(ack, { ok: true, blocked: p.blocked || [] });
+  });
+
+  socket.on('set-blocked', (payload, ack) => {
+    const myId = me();
+    const p = users.get(myId);
+    if (!p) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`block:user:${myId}`, 60, 60 * 60 * 1000)) return reply(ack, { ok: false, error: 'RATE_LIMITED' });
+    const id = String((payload && payload.id) || '').trim();
+    if (!PERSONAL_ID_REGEX.test(id) || id === myId) return reply(ack, { ok: false, error: 'INVALID_ID' });
+    const list = Array.isArray(p.blocked) ? p.blocked.filter((b) => b !== id) : [];
+    if (payload && payload.blocked) list.push(id);
+    p.blocked = list.slice(-1000);
+    p.updatedAt = Date.now();
+    schedulePersistUsers();
+    reply(ack, { ok: true, blocked: p.blocked });
+  });
+
+  // Reports go to reports.json for a person to review. Messages are only
+  // included when the reporter chose to send them (they are end-to-end
+  // encrypted, so the server can't see them otherwise).
+  socket.on('report-user', (payload, ack) => {
+    const myId = me();
+    if (!users.get(myId)) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    if (!rateLimit(`report:user:${myId}`, 20, 24 * 60 * 60 * 1000)) return reply(ack, { ok: false, error: 'RATE_LIMITED' });
+    const target = String((payload && payload.target) || '').trim();
+    if (!PERSONAL_ID_REGEX.test(target) && !GROUP_ID_REGEX.test(target)) return reply(ack, { ok: false, error: 'INVALID_ID' });
+    const clean = (v, max) => String(v || '').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, ' ').slice(0, max);
+    const messages = Array.isArray(payload && payload.messages)
+      ? payload.messages.slice(-5).map((m) => ({
+          fromId: clean(m && m.fromId, 8),
+          text: clean(m && m.text, 1000),
+          timestampMs: Number(m && m.timestampMs) || null,
+        }))
+      : [];
+    saveReport({
+      at: new Date().toISOString(),
+      reporter: myId,
+      target,
+      reason: clean(payload && payload.reason, 40),
+      details: clean(payload && payload.details, 1000),
+      messages,
+    });
+    console.log(`[Reports] ${myId} reported ${target} (${clean(payload && payload.reason, 40)})`);
+    reply(ack, { ok: true });
+  });
+
+  socket.on('delete-account', (payload, ack) => {
+    const myId = me();
+    if (!myId || !users.get(myId)) return reply(ack, { ok: false, error: 'NOT_REGISTERED' });
+    if (String((payload && payload.confirm) || '') !== myId) return reply(ack, { ok: false, error: 'CONFIRM_MISMATCH' });
+    const sockets = liveSocketsFor(myId);
+    deleteAccount(myId);
+    reply(ack, { ok: true });
+    for (const s of sockets) {
+      s.data.personalId = null;
+      if (s.id !== socket.id) s.emit('account-deleted', {});
+    }
+  });
 
   socket.on('get-groups', (_payload, ack) => {
     const myId = me();
@@ -1617,6 +1749,11 @@ io.on('connection', (socket) => {
       if (typeof ack === 'function') ack({ ok: false, error: 'RECIPIENT_NOT_UPGRADED' });
       return;
     }
+    if (hasBlocked(toId, fromId)) {
+      // Like WhatsApp: the sender only ever sees one tick.
+      if (typeof ack === 'function') ack({ ok: true, queued: true, id });
+      return;
+    }
     // Every open tab / window of the recipient gets the message.
     const targetSockets = liveSocketsFor(toId);
 
@@ -1712,6 +1849,12 @@ io.on('connection', (socket) => {
         code: 'USER_NOT_FOUND',
         message: `Personal ID ${targetId} is not registered yet.`,
       };
+      socket.emit('call-error', errRes);
+      if (typeof ack === 'function') ack(errRes);
+      return;
+    }
+    if (hasBlocked(targetId, callerId)) {
+      const errRes = { ok: false, code: 'USER_UNAVAILABLE', message: `ID ${targetId} is not available right now.` };
       socket.emit('call-error', errRes);
       if (typeof ack === 'function') ack(errRes);
       return;

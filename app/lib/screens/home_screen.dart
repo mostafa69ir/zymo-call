@@ -15,7 +15,9 @@ import '../services/e2ee_service.dart';
 import '../services/keep_alive_service.dart';
 import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
+import '../services/block_service.dart';
 import '../services/group_service.dart';
+import '../services/terms_service.dart';
 import '../services/message_notifications.dart';
 import '../services/profile_service.dart';
 import '../services/push_callkit_service.dart';
@@ -28,10 +30,12 @@ import '../services/user_identity_service.dart';
 import '../services/web_push_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recovery_code_dialog.dart';
+import '../widgets/link_widgets.dart';
 import '../widgets/no_browser_menu.dart';
 import '../widgets/zymo_avatar.dart';
 import '../widgets/zymo_logo.dart';
 import 'about_screen.dart';
+import 'blocked_screen.dart';
 import 'new_group_screen.dart';
 import 'profile_screen.dart';
 import 'call_screen.dart';
@@ -120,7 +124,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     MessageNotifications.openChatRequest.addListener(_onNotificationOpen);
     // Opened by tapping a message notification before this screen existed.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onNotificationOpen());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _onNotificationOpen();
+      TermsService.askIfNeeded(context);
+    });
+    _signaling.onAccountDeleted = () => LogoutService.wipeAndRestart();
     _callHistory.changes.addListener(_refresh);
     _recovery.changes.addListener(_loadRecoveryCode);
     _loadRecoveryCode();
@@ -276,6 +284,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _maybeRemindBackup();
       _startKeepAlive();
       GroupService.instance.refresh();
+      BlockService.instance.refresh();
       if (widget.autoJoinFromNotification &&
           widget.initialRoomId != null &&
           !_handledAutoJoin) {
@@ -320,6 +329,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _signaling.onNewMessage = (data) async {
       final msg = await SecureMessaging.receive(data, myId: widget.personalId);
       if (msg == null) return;
+      // Someone I blocked (the server already stops these; this is a backup).
+      if (msg.groupId == null && BlockService.instance.isBlocked(msg.fromId)) return;
       final added = await _chatStorage.addMessage(
         msg,
         myPersonalId: widget.personalId,
@@ -2009,8 +2020,97 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           onTap: _loggingOut ? null : _confirmLogout,
         ),
+        const Divider(),
+        ListTile(
+          leading: Icon(Icons.block_rounded, color: secondaryColor),
+          title: const Text('Blocked contacts'),
+          subtitle: Text(
+            BlockService.instance.all.isEmpty ? 'None' : '${BlockService.instance.all.length}',
+            style: TextStyle(color: secondaryColor),
+          ),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const BlockedScreen()),
+          ),
+        ),
+        ListTile(
+          leading: Icon(Icons.description_outlined, color: secondaryColor),
+          title: const Text('Terms of Use'),
+          onTap: () => openLink(AppInfo.termsUrl),
+        ),
+        ListTile(
+          leading: Icon(Icons.privacy_tip_outlined, color: secondaryColor),
+          title: const Text('Privacy Policy'),
+          onTap: () => openLink(AppInfo.privacyUrl),
+        ),
+        ListTile(
+          leading: const Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+          title: const Text('Delete my account', style: TextStyle(color: Colors.redAccent)),
+          subtitle: Text(
+            'Delete ID ${widget.personalId} and its data from the server',
+            style: TextStyle(color: secondaryColor),
+          ),
+          onTap: _loggingOut ? null : _confirmDeleteAccount,
+        ),
+        const SizedBox(height: 24),
       ],
     );
+  }
+
+  /// Deletes this ID for good (Google Play requires an in-app way): the server
+  /// forgets the ID, profile, photo, group memberships and waiting messages,
+  /// then this device is wiped like a log out.
+  Future<void> _confirmDeleteAccount() async {
+    final id = widget.personalId;
+    final controller = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Delete your account?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'This permanently deletes ID $id from Zymo Call: your profile name and photo, '
+                'your group memberships and messages waiting for you. Chats on this device are '
+                'deleted too. Anyone can take the ID $id afterwards. This cannot be undone.',
+              ),
+              const SizedBox(height: 14),
+              Text('Type $id to confirm:'),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+              onPressed: controller.text.trim() == id ? () => Navigator.pop(ctx, true) : null,
+              child: const Text('Delete account'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (ok != true || !mounted) return;
+    setState(() => _loggingOut = true);
+    final res = await _signaling.request('delete-account', {'confirm': id});
+    if (!mounted) return;
+    if (res?['ok'] != true) {
+      setState(() => _loggingOut = false);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('Could not delete the account. Check your internet and try again.'),
+      ));
+      return;
+    }
+    await LogoutService.wipeAndRestart();
   }
 
   bool _loggingOut = false;
