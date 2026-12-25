@@ -186,6 +186,9 @@ function checkIdOwnership(personalId, deviceId) {
   if (!isValidDeviceId(deviceId)) {
     return { ok: false, code: 'DEVICE_ID_REQUIRED' };
   }
+  if (bannedIds.has(personalId)) {
+    return { ok: false, code: 'BANNED' };
+  }
   const existing = users.get(personalId);
   if (existing && existing.ownerDeviceId && !safeEqual(existing.ownerDeviceId, deviceId)) {
     return { ok: false, code: 'ID_TAKEN' };
@@ -305,20 +308,114 @@ function hasBlocked(ownerId, otherId) {
   return !!(p && Array.isArray(p.blocked) && p.blocked.includes(otherId));
 }
 
-function saveReport(report) {
-  let all = [];
+function loadReports() {
   try {
-    if (fs.existsSync(REPORTS_PATH)) all = JSON.parse(fs.readFileSync(REPORTS_PATH, 'utf8'));
-    if (!Array.isArray(all)) all = [];
+    if (!fs.existsSync(REPORTS_PATH)) return [];
+    const all = JSON.parse(fs.readFileSync(REPORTS_PATH, 'utf8'));
+    return Array.isArray(all) ? all : [];
   } catch (_) {
-    all = [];
+    return [];
   }
-  all.push(report);
+}
+
+function writeReports(all) {
   if (all.length > 5000) all = all.slice(all.length - 5000);
   try {
     fs.writeFileSync(REPORTS_PATH, JSON.stringify(all, null, 2), 'utf8');
   } catch (err) {
-    console.error('[Reports] Could not save report:', err.message);
+    console.error('[Reports] Could not save reports:', err.message);
+  }
+}
+
+function saveReport(report) {
+  const all = loadReports();
+  all.push({ id: crypto.randomBytes(6).toString('hex'), status: 'open', ...report });
+  writeReports(all);
+  emailReport(all[all.length - 1]);
+}
+
+// --- Banned IDs ------------------------------------------------------------------
+// An ID banned from the admin page loses its data (like delete-account) and can't
+// be registered again by anyone until it is unbanned.
+const BANS_PATH = path.join(__dirname, 'banned.json');
+const bannedIds = new Map(); // personalId -> { at, reason }
+
+function loadBans() {
+  try {
+    if (!fs.existsSync(BANS_PATH)) return;
+    const parsed = JSON.parse(fs.readFileSync(BANS_PATH, 'utf8'));
+    for (const [id, info] of Object.entries(parsed || {})) {
+      if (PERSONAL_ID_REGEX.test(id)) bannedIds.set(id, info || {});
+    }
+  } catch (err) {
+    console.error('[Bans] Could not load banned.json:', err.message);
+  }
+}
+
+function persistBans() {
+  try {
+    fs.writeFileSync(BANS_PATH, JSON.stringify(Object.fromEntries(bannedIds), null, 2), 'utf8');
+  } catch (err) {
+    console.error('[Bans] Could not save banned.json:', err.message);
+  }
+}
+
+// --- Report e-mails -------------------------------------------------------------
+// Each new report is e-mailed to REPORT_EMAIL (default report@zymoweb.com) through
+// the hosting's own sendmail, so no mail password is stored anywhere. Set
+// REPORT_EMAIL=off in cPanel to turn e-mails off.
+const REPORT_EMAIL = (process.env.REPORT_EMAIL || 'report@zymoweb.com').trim();
+const REPORT_EMAIL_FROM = (process.env.REPORT_EMAIL_FROM || 'Zymo Call <noreply@zymoweb.com>').trim();
+const SENDMAIL_PATH = process.env.SENDMAIL_PATH || '/usr/sbin/sendmail';
+
+function emailReport(r) {
+  if (!REPORT_EMAIL || REPORT_EMAIL === 'off') return;
+  if (!rateLimit('report-email:global', 60, 60 * 60 * 1000)) return; // at most 60 e-mails an hour
+  const oneLine = (v) => String(v || '').replace(/[\r\n]+/g, ' ').slice(0, 200);
+  const urgent = r.reason === 'Child safety';
+  const subject = (urgent ? '[URGENT] ' : '') + 'Zymo Call report: ' + oneLine(r.reason) + ' - ' + r.target;
+  const lines = [
+    'A user sent a report in Zymo Call.',
+    '',
+    'Reason:   ' + r.reason,
+    'Reported: ' + r.target + (GROUP_ID_REGEX.test(r.target) ? ' (group)' : ''),
+    'From:     ' + r.reporter,
+    'Time:     ' + r.at,
+    '',
+    'Details:',
+    r.details || '(none)',
+    '',
+  ];
+  if (r.messages && r.messages.length) {
+    lines.push('Last messages (sent by the reporter):');
+    for (const m of r.messages) {
+      const t = m.timestampMs ? new Date(m.timestampMs).toISOString() : '';
+      lines.push('  [' + t + '] ' + m.fromId + ': ' + m.text);
+    }
+    lines.push('');
+  } else {
+    lines.push('No messages were included.', '');
+  }
+  lines.push('Review it and take action: https://call.zymoweb.com/admin');
+  const mail =
+    'To: ' + oneLine(REPORT_EMAIL) + '\n' +
+    'From: ' + oneLine(REPORT_EMAIL_FROM) + '\n' +
+    'Subject: ' + subject + '\n' +
+    (urgent ? 'X-Priority: 1\n' : '') +
+    'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n' +
+    lines.join('\n') + '\n';
+  try {
+    const child = require('child_process').spawn(SENDMAIL_PATH, ['-t', '-i'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => console.error('[Reports] E-mail failed:', e.message));
+    child.on('close', (code) => {
+      if (code !== 0) console.error('[Reports] sendmail exited with', code, err.slice(0, 300));
+      else console.log('[Reports] E-mailed report', r.id, 'to', REPORT_EMAIL);
+    });
+    child.stdin.end(mail);
+  } catch (e) {
+    console.error('[Reports] E-mail failed:', e.message);
   }
 }
 
@@ -493,6 +590,7 @@ function schedulePersistUsers() {
 loadUsersFromDisk();
 loadOfflineMessagesFromDisk();
 loadGroupsFromDisk();
+loadBans();
 
 // Health check endpoint
 app.get('/health', (_req, res) => {
@@ -985,6 +1083,140 @@ function handleDeployRequest(req, res) {
 
 app.post('/api/deploy', handleDeployRequest);
 
+// --- Admin (reports and bans) ---------------------------------------------------
+// The admin page is /admin. Its key is ADMIN_SECRET from cPanel's environment
+// variables, or else a random key the server writes once to admin_token.txt
+// next to index.js (open it in cPanel File Manager).
+const ADMIN_TOKEN_PATH = path.join(__dirname, 'admin_token.txt');
+function adminSecret() {
+  if (process.env.ADMIN_SECRET && process.env.ADMIN_SECRET.length >= 16) return process.env.ADMIN_SECRET;
+  try {
+    if (fs.existsSync(ADMIN_TOKEN_PATH)) {
+      const t = fs.readFileSync(ADMIN_TOKEN_PATH, 'utf8').trim();
+      if (t.length >= 16) return t;
+    }
+    const t = crypto.randomBytes(24).toString('hex');
+    fs.writeFileSync(ADMIN_TOKEN_PATH, t + '\n', { encoding: 'utf8', mode: 0o600 });
+    console.log('[Admin] New admin key written to admin_token.txt');
+    return t;
+  } catch (err) {
+    console.error('[Admin] No admin key:', err.message);
+    return null;
+  }
+}
+adminSecret();
+
+function requireAdmin(req, res, next) {
+  const ipKey = `admin:ip:${requestIp(req)}`;
+  const secret = adminSecret();
+  const given = String(req.headers['x-admin-key'] || '');
+  if (!secret) return res.status(503).json({ ok: false, error: 'NO_ADMIN_KEY' });
+  if (!given || !safeEqual(secret, given)) {
+    if (!rateLimit(ipKey, 10, 15 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'RATE_LIMITED' });
+    return res.status(403).json({ ok: false, error: 'FORBIDDEN' });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+}
+
+function banId(personalId, reason) {
+  const sockets = liveSocketsFor(personalId);
+  if (users.has(personalId)) deleteAccount(personalId);
+  bannedIds.set(personalId, { at: new Date().toISOString(), reason: String(reason || '').slice(0, 200) });
+  persistBans();
+  for (const s of sockets) {
+    s.data.personalId = null;
+    s.emit('account-deleted', { banned: true });
+    s.disconnect(true);
+  }
+  console.log(`[Admin] Banned ID ${personalId}`);
+}
+
+function deleteGroupByAdmin(groupId) {
+  const g = groups.get(groupId);
+  if (!g) return false;
+  const members = g.members.slice();
+  groups.delete(groupId);
+  schedulePersistGroups();
+  broadcastGroup({ ...g, members: [] }, members, { removed: true });
+  console.log(`[Admin] Deleted group ${groupId}`);
+  return true;
+}
+
+app.get('/api/admin/reports', requireAdmin, (req, res) => {
+  const all = loadReports().slice().reverse();
+  const status = String(req.query.status || 'open');
+  const list = status === 'all' ? all : all.filter((r) => (r.status || 'open') === status);
+  const view = list.slice(0, 500).map((r) => ({
+    ...r,
+    id: r.id || null,
+    status: r.status || 'open',
+    targetExists: GROUP_ID_REGEX.test(r.target) ? groups.has(r.target) : users.has(r.target),
+    targetBanned: bannedIds.has(r.target),
+    targetName: GROUP_ID_REGEX.test(r.target)
+      ? (groups.get(r.target) || {}).name || null
+      : (users.get(r.target) || {}).displayName || null,
+    reportsAgainstTarget: all.filter((x) => x.target === r.target).length,
+  }));
+  res.json({ ok: true, reports: view, openCount: all.filter((r) => (r.status || 'open') === 'open').length });
+});
+
+app.post('/api/admin/reports/:id', requireAdmin, (req, res) => {
+  const action = String((req.body && req.body.action) || '');
+  const note = String((req.body && req.body.note) || '').slice(0, 500);
+  const all = loadReports();
+  // Old reports (from before report IDs) are addressed as "at:<time>".
+  const key = String(req.params.id);
+  const r = all.find((x) => x.id === key || (!x.id && 'at:' + x.at === key));
+  if (!r) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
+  if (action === 'dismiss' || action === 'reopen') {
+    r.status = action === 'dismiss' ? 'dismissed' : 'open';
+  } else if (action === 'ban') {
+    if (GROUP_ID_REGEX.test(r.target)) deleteGroupByAdmin(r.target);
+    else banId(r.target, note || r.reason);
+    // Close every open report about the same target.
+    for (const x of all) if (x.target === r.target && (x.status || 'open') === 'open') {
+      x.status = 'actioned';
+      x.resolvedAt = new Date().toISOString();
+    }
+    r.status = 'actioned';
+  } else {
+    return res.status(400).json({ ok: false, error: 'BAD_ACTION' });
+  }
+  r.resolvedAt = new Date().toISOString();
+  if (note) r.note = note;
+  writeReports(all);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/bans', requireAdmin, (_req, res) => {
+  res.json({ ok: true, bans: [...bannedIds.entries()].map(([id, info]) => ({ id, ...info })) });
+});
+
+app.post('/api/admin/ban', requireAdmin, (req, res) => {
+  const id = String((req.body && req.body.id) || '').trim();
+  if (GROUP_ID_REGEX.test(id)) return res.json({ ok: deleteGroupByAdmin(id) });
+  if (!PERSONAL_ID_REGEX.test(id)) return res.status(400).json({ ok: false, error: 'INVALID_ID' });
+  banId(id, req.body && req.body.reason);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/unban', requireAdmin, (req, res) => {
+  const id = String((req.body && req.body.id) || '').trim();
+  if (!bannedIds.delete(id)) return res.status(404).json({ ok: false, error: 'NOT_BANNED' });
+  persistBans();
+  console.log(`[Admin] Unbanned ID ${id}`);
+  res.json({ ok: true });
+});
+
+app.get('/admin', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.type('html').send(ADMIN_PAGE_HTML);
+});
+
 // Serve Flutter Web static build from ./public (disable stale cache on entrypoints)
 app.use(
   express.static(PUBLIC_DIR, {
@@ -1220,7 +1452,9 @@ io.on('connection', (socket) => {
         message:
           ownership.code === 'ID_TAKEN'
             ? `Personal ID ${personalId} belongs to another device.`
-            : undefined,
+            : ownership.code === 'BANNED'
+              ? `Personal ID ${personalId} was banned for breaking the Zymo Call Terms of Use.`
+              : undefined,
       };
       socket.emit('register-error', errRes);
       if (typeof ack === 'function') ack(errRes);
@@ -2202,3 +2436,182 @@ io.on('connection', (socket) => {
 server.listen(PORT, () => {
   console.log(`WebRTC Signaling & Web App server listening on port ${PORT}`);
 });
+
+// The admin page (served at /admin). Self-contained: no outside scripts.
+const ADMIN_PAGE_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Zymo Call admin</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0B0F17; color: #E8ECF2; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 16px 60px; }
+  h1 { font-size: 1.5rem; margin: 0 0 16px; }
+  h1 span { color: #2DD4BF; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  button, select, input { font: inherit; border-radius: 10px; border: 1px solid #2A3646; background: #111827; color: #E8ECF2; padding: 8px 12px; }
+  button { cursor: pointer; }
+  button.primary { background: #0F766E; border-color: #0F766E; }
+  button.danger { background: #7F1D1D; border-color: #991B1B; }
+  button:disabled { opacity: .5; cursor: default; }
+  .card { background: #111827; border: 1px solid #1F2A37; border-radius: 14px; padding: 14px 16px; margin-bottom: 12px; }
+  .card.urgent { border-color: #DC2626; }
+  .meta { color: #9AA4B2; font-size: .9rem; }
+  .reason { font-weight: 600; }
+  .urgent .reason { color: #F87171; }
+  .msgs { background: #0B0F17; border-radius: 10px; padding: 8px 10px; margin: 8px 0; font-size: .9rem; white-space: pre-wrap; word-break: break-word; }
+  .tag { display: inline-block; font-size: .8rem; padding: 1px 8px; border-radius: 99px; background: #1F2A37; color: #C9D0DA; margin-left: 6px; }
+  .tag.red { background: #7F1D1D; color: #FECACA; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .hidden { display: none; }
+  #msg { margin: 8px 0; color: #FCA5A5; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 4px; border-bottom: 1px solid #1F2A37; }
+</style>
+</head>
+<body>
+<main>
+<h1><span>Zymo Call</span> admin</h1>
+
+<div id="login" class="card">
+  <p>Admin key (from <b>admin_token.txt</b> in the app folder on cPanel, or ADMIN_SECRET):</p>
+  <div class="bar"><input id="key" type="password" autocomplete="off" style="flex:1;min-width:240px"><button class="primary" id="go">Open</button></div>
+  <p class="meta">The key is kept only in this browser tab.</p>
+</div>
+
+<div id="app" class="hidden">
+  <div class="bar">
+    <select id="status">
+      <option value="open">Open reports</option>
+      <option value="actioned">Actioned</option>
+      <option value="dismissed">Dismissed</option>
+      <option value="all">All</option>
+    </select>
+    <button id="reload">Refresh</button>
+    <span class="meta" id="count"></span>
+    <span style="flex:1"></span>
+    <input id="banId" placeholder="ID or group" style="width:130px">
+    <button class="danger" id="banBtn">Ban</button>
+    <button id="logout">Lock</button>
+  </div>
+  <div id="msg"></div>
+  <div id="list"></div>
+  <h2 style="font-size:1.1rem;margin-top:28px">Banned IDs</h2>
+  <div class="card"><table id="bans"></table></div>
+</div>
+</main>
+<script>
+(function () {
+  var KEY = 'zymo_admin_key';
+  var $ = function (id) { return document.getElementById(id); };
+  function key() { try { return sessionStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function api(path, body) {
+    return fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: Object.assign({ 'X-Admin-Key': key() }, body ? { 'Content-Type': 'application/json' } : {}),
+      body: body ? JSON.stringify(body) : undefined,
+    }).then(function (r) { return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }); });
+  }
+  function show(ok) { $('login').classList.toggle('hidden', ok); $('app').classList.toggle('hidden', !ok); }
+  function err(t) { $('msg').textContent = t || ''; }
+
+  function load() {
+    err('');
+    api('/api/admin/reports?status=' + $('status').value).then(function (res) {
+      if (!res.ok) {
+        if (res.error === 'FORBIDDEN' || res.error === 'RATE_LIMITED') { try { sessionStorage.removeItem(KEY); } catch (e) {} show(false); $('key').value = ''; alert(res.error === 'FORBIDDEN' ? 'Wrong key.' : 'Too many wrong keys. Try again in 15 minutes.'); }
+        else err(res.error);
+        return;
+      }
+      show(true);
+      $('count').textContent = res.openCount + ' open';
+      var html = '';
+      res.reports.forEach(function (r) {
+        var id = r.id || ('at:' + r.at);
+        var isGroup = /^g[0-9a-f]{16}$/.test(r.target);
+        var urgent = r.reason === 'Child safety';
+        html += '<div class="card' + (urgent ? ' urgent' : '') + '">' +
+          '<div><span class="reason">' + esc(r.reason) + '</span>' +
+          '<span class="tag">' + esc(r.status) + '</span>' +
+          (r.targetBanned ? '<span class="tag red">banned</span>' : (!r.targetExists ? '<span class="tag">gone</span>' : '')) +
+          (r.reportsAgainstTarget > 1 ? '<span class="tag red">' + r.reportsAgainstTarget + ' reports</span>' : '') + '</div>' +
+          '<div class="meta">' + (isGroup ? 'Group ' : 'ID ') + '<b>' + esc(r.target) + '</b>' +
+          (r.targetName ? ' (' + esc(r.targetName) + ')' : '') + ' &middot; reported by ' + esc(r.reporter) +
+          ' &middot; ' + esc(new Date(r.at).toLocaleString()) + '</div>' +
+          (r.details ? '<p>' + esc(r.details) + '</p>' : '') +
+          (r.messages && r.messages.length ? '<div class="msgs">' + r.messages.map(function (m) {
+            return esc(m.fromId) + ': ' + esc(m.text);
+          }).join('\\n') + '</div>' : '<div class="meta">No messages included.</div>') +
+          (r.note ? '<div class="meta">Note: ' + esc(r.note) + '</div>' : '') +
+          '<div class="actions">' +
+          (r.status === 'open'
+            ? '<button class="danger" data-act="ban" data-id="' + esc(id) + '" data-target="' + esc(r.target) + '">' + (isGroup ? 'Delete group' : 'Ban ID') + '</button>' +
+              '<button data-act="dismiss" data-id="' + esc(id) + '">Dismiss</button>'
+            : '<button data-act="reopen" data-id="' + esc(id) + '">Reopen</button>') +
+          '</div></div>';
+      });
+      $('list').innerHTML = html || '<p class="meta">No reports here.</p>';
+    });
+    api('/api/admin/bans').then(function (res) {
+      if (!res.ok) return;
+      $('bans').innerHTML = res.bans.length ? res.bans.map(function (b) {
+        return '<tr><td><b>' + esc(b.id) + '</b></td><td class="meta">' + esc(b.reason) + '</td><td class="meta">' +
+          esc(b.at ? new Date(b.at).toLocaleDateString() : '') + '</td><td style="text-align:right"><button data-unban="' + esc(b.id) + '">Unban</button></td></tr>';
+      }).join('') : '<tr><td class="meta">Nobody is banned.</td></tr>';
+    });
+  }
+
+  $('list').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b) return;
+    var act = b.getAttribute('data-act');
+    var body = { action: act };
+    if (act === 'ban') {
+      var t = b.getAttribute('data-target');
+      var isGroup = /^g/.test(t);
+      if (!confirm(isGroup
+        ? 'Delete group ' + t + ' for everyone? This cannot be undone.'
+        : 'Ban ID ' + t + '? Its profile, photo, groups and waiting messages are deleted and nobody can register this ID again until you unban it.')) return;
+      body.note = prompt('Note (optional):', '') || '';
+    }
+    b.disabled = true;
+    api('/api/admin/reports/' + encodeURIComponent(b.getAttribute('data-id')), body).then(function (res) {
+      if (!res.ok) err(res.error);
+      load();
+    });
+  });
+  $('bans').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-unban]');
+    if (!b) return;
+    var id = b.getAttribute('data-unban');
+    if (!confirm('Unban ' + id + '? Anyone can then register this ID.')) return;
+    api('/api/admin/unban', { id: id }).then(load);
+  });
+  $('banBtn').addEventListener('click', function () {
+    var id = $('banId').value.trim();
+    if (!id) return;
+    if (!confirm('Ban ' + id + '? A group is deleted; an ID loses its data and cannot be registered again.')) return;
+    api('/api/admin/ban', { id: id, reason: prompt('Reason (optional):', '') || '' }).then(function (res) {
+      if (!res.ok) err(res.error || 'Not found');
+      $('banId').value = '';
+      load();
+    });
+  });
+  $('go').addEventListener('click', function () {
+    try { sessionStorage.setItem(KEY, $('key').value.trim()); } catch (e) {}
+    load();
+  });
+  $('key').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('go').click(); });
+  $('status').addEventListener('change', load);
+  $('reload').addEventListener('click', load);
+  $('logout').addEventListener('click', function () { try { sessionStorage.removeItem(KEY); } catch (e) {} show(false); });
+  if (key()) load(); else show(false);
+})();
+</script>
+</body>
+</html>
+`;
