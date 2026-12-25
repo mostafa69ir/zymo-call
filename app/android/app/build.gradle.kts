@@ -1,4 +1,5 @@
 import java.io.FileInputStream
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -25,7 +26,7 @@ val isPlayBuild: Boolean = (project.findProperty("dart-defines") as String?)
     ?.split(",")
     ?.any {
         try {
-            String(java.util.Base64.getDecoder().decode(it.trim())) == "STORE=play"
+            String(Base64.getDecoder().decode(it.trim())) == "STORE=play"
         } catch (_: IllegalArgumentException) {
             false
         }
