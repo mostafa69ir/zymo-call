@@ -825,18 +825,9 @@ app.post('/api/profile/avatar', (req, res) => {
 function relayEnvelope({ fromId, toId, groupId, id, enc, timestampMs }) {
   const msg = groupId ? { id, fromId, toId, groupId, enc, timestampMs } : { id, fromId, toId, enc, timestampMs };
   const live = liveSocketsFor(toId);
-  if (live.length > 0) {
-    for (const ts of live) ts.emit('new-message', msg);
-    return 'delivered';
-  }
-  let queue = offlineMessages.get(toId);
-  if (!queue) {
-    queue = [];
-    offlineMessages.set(toId, queue);
-  }
-  queue.push(msg);
-  if (queue.length > MAX_OFFLINE_MSGS_PER_USER) queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
-  schedulePersistOfflineMessages();
+  for (const ts of live) ts.emit('new-message', msg);
+  if (live.some((ts) => !isSocketAsleep(ts))) return 'delivered';
+  queueOffline(toId, msg);
   const targetProfile = users.get(toId);
   if (targetProfile) {
     sendChatMessagePush(targetProfile, { fromId, text: 'New message', messageId: id, enc, groupId, timestampMs }).catch(() => {});
@@ -1309,6 +1300,55 @@ function liveSocketsFor(personalId) {
 // still live, otherwise any other live connection of the same ID. Before,
 // when the newest connection dropped, the user counted as offline even with
 // another tab still open, so messages stopped arriving until a page reload.
+// --- Sleeping connections -------------------------------------------------------
+// An iPhone web app (and a browser tab) that goes to the background is frozen:
+// its connection can look open for up to a minute while nothing on the page
+// runs. Such a socket is "asleep": the app said it went to the background
+// ('app-state'), or nothing came from it for a while (pings every 25 s).
+// Calls and messages for a sleeping socket also go out as push notifications.
+const SOCKET_SILENT_MS = 35000;
+function isSocketAsleep(s) {
+  if (!s || !s.data) return true;
+  if (s.data.background) return true;
+  const last = s.data.lastPacketAt || 0;
+  return last > 0 && Date.now() - last > SOCKET_SILENT_MS;
+}
+
+function awakeSocketsFor(personalId) {
+  return liveSocketsFor(personalId).filter((s) => !isSocketAsleep(s));
+}
+
+/// Puts [msg] in [toId]'s offline queue (flushed when the app registers or
+/// comes back to the foreground). Clients ignore a message id they already have.
+function queueOffline(toId, msg) {
+  let queue = offlineMessages.get(toId);
+  if (!queue) {
+    queue = [];
+    offlineMessages.set(toId, queue);
+  }
+  if (!queue.some((m) => m.id === msg.id && m.toId === msg.toId)) queue.push(msg);
+  if (queue.length > MAX_OFFLINE_MSGS_PER_USER) queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
+  schedulePersistOfflineMessages();
+}
+
+function flushOfflineTo(socket, personalId) {
+  const queued = offlineMessages.get(personalId);
+  if (!queued || queued.length === 0) return 0;
+  offlineMessages.delete(personalId);
+  schedulePersistOfflineMessages();
+  for (const msg of queued) socket.emit('new-message', msg);
+  return queued.length;
+}
+
+/// The socket to ring for a call: an awake one if there is one.
+function getAwakeUserSocket(profile) {
+  if (!profile) return null;
+  const primary = getLiveSocket(profile.socketId);
+  if (primary && !isSocketAsleep(primary)) return primary;
+  const awake = awakeSocketsFor(profile.personalId);
+  return awake.length ? awake[awake.length - 1] : null;
+}
+
 function getUserSocket(profile) {
   if (!profile) return null;
   const primary = getLiveSocket(profile.socketId);
@@ -1382,6 +1422,32 @@ io.on('connection', (socket) => {
   socket.emit('ice-servers', { iceServers: buildIceServers() });
 
   const ip = socketIp(socket);
+
+  socket.data.lastPacketAt = Date.now();
+  socket.conn.on('packet', () => {
+    socket.data.lastPacketAt = Date.now();
+  });
+
+  // The app tells us when it goes to the background or comes back.
+  socket.on('app-state', (payload) => {
+    const foreground = !!(payload && payload.foreground);
+    socket.data.background = !foreground;
+    const myId = socket.data.personalId;
+    if (!foreground || !myId) return;
+    // Back in front: messages kept while it slept, and a call still ringing.
+    const n = flushOfflineTo(socket, myId);
+    if (n) console.log(`[Chat] Delivered ${n} queued message(s) to ID ${myId} (back in foreground)`);
+    for (const [roomId, p] of pendingCalls) {
+      if (p.targetId !== myId) continue;
+      socket.emit('incoming-call', {
+        callerId: p.callerId,
+        targetId: p.targetId,
+        roomId,
+        callUuid: p.callUuid,
+        callType: p.callType,
+      });
+    }
+  });
 
   // =========================================================================
   // 1. Personal ID Uniqueness Check, Registration & Direct Call Signaling
@@ -1911,18 +1977,12 @@ io.on('connection', (socket) => {
       }
       const msg = { id, fromId, toId, groupId: g.id, enc, timestampMs };
       const live = liveSocketsFor(toId);
-      if (live.length > 0) {
-        for (const ts of live) ts.emit('new-message', msg);
+      for (const ts of live) ts.emit('new-message', msg);
+      if (live.some((ts) => !isSocketAsleep(ts))) {
         delivered++;
         continue;
       }
-      let queue = offlineMessages.get(toId);
-      if (!queue) {
-        queue = [];
-        offlineMessages.set(toId, queue);
-      }
-      queue.push(msg);
-      if (queue.length > MAX_OFFLINE_MSGS_PER_USER) queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
+      queueOffline(toId, msg);
       queued++;
       const targetProfile = users.get(toId);
       if (targetProfile) {
@@ -1990,24 +2050,15 @@ io.on('connection', (socket) => {
     }
     // Every open tab / window of the recipient gets the message.
     const targetSockets = liveSocketsFor(toId);
-
-    if (targetSockets.length > 0) {
-      for (const ts of targetSockets) ts.emit('new-message', msg);
+    for (const ts of targetSockets) ts.emit('new-message', msg);
+    if (targetSockets.some((ts) => !isSocketAsleep(ts))) {
       if (typeof ack === 'function') ack({ ok: true, delivered: true, id });
       return;
     }
 
-    // Queue message for offline delivery when the recipient comes back online
-    let queue = offlineMessages.get(toId);
-    if (!queue) {
-      queue = [];
-      offlineMessages.set(toId, queue);
-    }
-    queue.push(msg);
-    if (queue.length > MAX_OFFLINE_MSGS_PER_USER) {
-      queue.splice(0, queue.length - MAX_OFFLINE_MSGS_PER_USER);
-    }
-    schedulePersistOfflineMessages();
+    // Offline, or only in the background (an iPhone web app is frozen there):
+    // keep it for when the app comes back, and send a notification.
+    queueOffline(toId, msg);
 
     // Content is end-to-end encrypted, so notifications only say that a message arrived.
     const previewText = 'New message';
@@ -2106,7 +2157,13 @@ io.on('connection', (socket) => {
     pendingCalls.set(roomId, pendingEntry);
     callRooms.set(roomId, { callerId, targetId, createdAt: Date.now() });
 
-    const targetSocket = getUserSocket(targetProfile);
+    const targetSocket = getAwakeUserSocket(targetProfile);
+    if (!targetSocket) {
+      // A sleeping app gets the call too, in case it wakes; the push rings it.
+      for (const s of liveSocketsFor(targetId)) {
+        s.emit('incoming-call', { callerId, targetId, roomId, callUuid, callType });
+      }
+    }
     if (targetSocket) {
       console.log(`[Call] ${callerId} -> ${targetId} (${callType}, room=${roomId}) via live Socket.io`);
       targetSocket.emit('incoming-call', {
@@ -2144,7 +2201,7 @@ io.on('connection', (socket) => {
           const stillPending = pendingCalls.get(roomId);
           if (!stillPending) return;
           const latestProfile = users.get(targetId);
-          if (!latestProfile || getUserSocket(latestProfile)) return;
+          if (!latestProfile || getAwakeUserSocket(latestProfile)) return;
           if (!latestProfile.webPushSubscription) return;
           await sendCallWakeupPush(
             { webPushSubscription: latestProfile.webPushSubscription },

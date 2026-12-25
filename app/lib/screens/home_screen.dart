@@ -625,6 +625,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Replies sent from notifications while the app was in the background.
     if (state == AppLifecycleState.resumed) MessageNotifications.drainOutbox();
+    // Web: a hidden page (iPhone home-screen app in the background) is frozen,
+    // so the server must ring it and announce messages by push instead.
+    if (kIsWeb) {
+      _signaling.setAppState(
+        foreground: state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
+      );
+    }
   }
 
   void _openChat(String peerId) {

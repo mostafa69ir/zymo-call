@@ -188,6 +188,8 @@ class SignalingService {
       if (data is Map && data['personalId'] != null) {
         _registerConfirmed = true;
         lastRegisterError = null;
+        // A new connection starts as "in front" on the server.
+        if (!_inForeground) _socket?.emit('app-state', {'foreground': false});
         onUserRegistered?.call(data['personalId'].toString());
       }
     });
@@ -506,6 +508,20 @@ class SignalingService {
 
   /// Called when this ID was deleted from another of its devices.
   void Function()? onAccountDeleted;
+
+  bool _inForeground = true;
+
+  /// Web app only: tells the server when the page goes to the background or
+  /// comes back. A hidden iPhone web app is frozen, so the server then also
+  /// rings it and announces messages with push notifications, and on return
+  /// hands over what arrived meanwhile.
+  void setAppState({required bool foreground}) {
+    if (_inForeground == foreground) return;
+    _inForeground = foreground;
+    try {
+      _socket?.emit('app-state', {'foreground': foreground});
+    } catch (_) {}
+  }
 
   /// Any request with a reply (block, report, delete account…), or null
   /// when offline.
