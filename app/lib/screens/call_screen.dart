@@ -30,6 +30,14 @@ class CallScreen extends StatefulWidget {
   final String? peerPersonalId;
   final bool isVideoCall;
 
+  /// Room of the call screen that is open now. A second screen for the same
+  /// room (a duplicate "accepted" event, the app relaunched by the call
+  /// notification...) would fight the first over the camera and the
+  /// connection, so callers check this before opening one.
+  static String? activeRoomId;
+
+  static bool isOpenFor(String roomId) => activeRoomId != null && activeRoomId == roomId;
+
   @override
   State<CallScreen> createState() => _CallScreenState();
 }
@@ -170,6 +178,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    CallScreen.activeRoomId = widget.roomId;
     RingtoneService.stop();
     RingtoneService.setKeepScreenOn(true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -638,6 +647,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    if (CallScreen.activeRoomId == widget.roomId) CallScreen.activeRoomId = null;
     _connectWatchdog?.cancel();
     _chatStorage.changes.removeListener(_onChatUpdated);
     _cleanupResources();
