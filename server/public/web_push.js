@@ -50,6 +50,20 @@
       if (!isSupported() || Notification.permission !== 'granted') return '';
       var reg = await ensureServiceWorker();
       var sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        // Permission is still granted but the browser dropped the
+        // subscription (Safari does this after silent pushes): make a new one.
+        try {
+          var resp = await fetch('/api/push/vapid-public-key');
+          var json = resp.ok ? await resp.json() : null;
+          if (json && json.publicKey) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(json.publicKey),
+            });
+          }
+        } catch (_) {}
+      }
       return sub ? JSON.stringify(sub.toJSON()) : '';
     } catch (_) {
       return '';

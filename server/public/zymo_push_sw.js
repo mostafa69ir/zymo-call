@@ -35,11 +35,20 @@ self.addEventListener('push', function (event) {
   var tag = roomId ? 'zymo-call-' + roomId : 'zymo-call';
 
   if (type === 'call_cancelled') {
+    // Every push must show a notification: Safari on iPhone turns push off for
+    // a web app after a few pushes that show nothing. So the ringing
+    // notification is replaced by a "Missed call" one instead of only closed.
     event.waitUntil(
       self.registration.getNotifications({ tag: tag }).then(function (list) {
         for (var i = 0; i < list.length; i++) {
           list[i].close();
         }
+        return self.registration.showNotification(data.title || 'Missed Call', {
+          body: data.body || ('Missed call from Personal ID ' + callerId + '.'),
+          tag: 'zymo-missed-' + (roomId || callUuid || 'call'),
+          silent: true,
+          data: { url: 'https://call.zymoweb.com/' },
+        });
       })
     );
     return;
