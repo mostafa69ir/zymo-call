@@ -352,6 +352,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!added || !mounted) return;
 
       final chatKey = msg.chatKey(widget.personalId);
+      // App in the background with its connection still alive (Android keeps
+      // it running): no push is sent, so show the notification here.
+      if (msg.fromId != widget.personalId &&
+          msg.kind == null &&
+          _appLifecycle != AppLifecycleState.resumed &&
+          MessageNotifications.supported) {
+        MessageNotifications.showIncoming(
+          chatKey: chatKey,
+          sender: _contacts.displayNameFor(msg.fromId),
+          text: msg.previewText,
+          myId: widget.personalId,
+        );
+        return;
+      }
       if (msg.fromId != widget.personalId &&
           _chatStorage.activeOpenPeerId != chatKey) {
         final senderLabel = msg.groupId == null
@@ -624,7 +638,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   @override
+  AppLifecycleState _appLifecycle = AppLifecycleState.resumed;
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appLifecycle = state;
     // Replies sent from notifications while the app was in the background.
     if (state == AppLifecycleState.resumed) MessageNotifications.drainOutbox();
     // Web: a hidden page (iPhone home-screen app in the background) is frozen,
