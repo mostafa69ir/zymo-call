@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/app_info.dart';
 import '../config/webrtc_config.dart';
 
 /// Latest native release, as published in `web/app-version.json`.
@@ -32,6 +33,8 @@ class NativeUpdateService {
 
   static String? get _platformKey {
     if (kIsWeb) return null;
+    // Google Play updates Play installs itself; they must not download APKs.
+    if (AppInfo.isPlayBuild) return null;
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
         return 'android';

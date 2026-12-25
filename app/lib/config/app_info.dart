@@ -19,4 +19,13 @@ class AppInfo {
   static const String termsUrl = 'https://zymoweb.com/zymo-call/terms/';
   static const String privacyUrl = 'https://zymoweb.com/zymo-call/privacy/';
   static const String deleteAccountUrl = 'https://zymoweb.com/zymo-call/delete-account/';
+
+  /// Where this build is distributed. Google Play builds are made with
+  /// `--dart-define=STORE=play` (release-play.ps1); everything else is the
+  /// APK from zymoweb.com. Play builds never point users at an APK: Google
+  /// Play delivers their updates.
+  static const String store = String.fromEnvironment('STORE');
+  static const bool isPlayBuild = store == 'play';
+  static const String playStoreUrl =
+      'https://play.google.com/store/apps/details?id=com.zymoweb.zymocall';
 }
