@@ -89,6 +89,20 @@ class MessageNotifications {
     await _show(chatKey, myId: myId);
   }
 
+  /// Called by the running app when a message arrives over its live
+  /// connection while the app is in the background (no push comes then).
+  static Future<void> showIncoming({
+    required String chatKey,
+    required String sender,
+    required String text,
+    required String myId,
+  }) async {
+    if (!supported) return;
+    await init();
+    await _addLine(chatKey, sender, text);
+    await _show(chatKey, myId: myId);
+  }
+
   static Future<List<Map<String, dynamic>>> _lines(String chatKey) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
