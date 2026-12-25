@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Google Play build only (STORE=play, see build.gradle.kts). Removes what the
+  website APK uses to ring calls where Google push (FCM) is blocked, because
+  Google Play allows it only when FCM is not enough:
+  - KeepAliveService and its specialUse foreground-service permission
+  - the "ignore battery optimizations" request
+  Play builds rely on FCM high-priority messages for calls and messages.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:node="remove" />
+
+    <application>
+        <service
+            android:name="com.example.zymo_call.KeepAliveService"
+            tools:node="remove" />
+    </application>
+</manifest>
