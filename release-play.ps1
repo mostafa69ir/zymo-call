@@ -33,6 +33,20 @@ try {
   Pop-Location
 }
 
+# The Play manifest must not ask for what Google Play reviews strictly.
+$merged = Get-ChildItem -Path (Join-Path $app 'build\app\intermediates') -Recurse -Filter 'AndroidManifest.xml' -ErrorAction SilentlyContinue |
+  Where-Object { $_.FullName -match 'merged_manifest' -and $_.FullName -match 'release' } |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($merged) {
+  $text = Get-Content $merged.FullName -Raw
+  foreach ($bad in @('FOREGROUND_SERVICE_SPECIAL_USE', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'KeepAliveService', 'REQUEST_INSTALL_PACKAGES')) {
+    if ($text -match $bad) { throw "Play manifest still contains $bad ($($merged.FullName))" }
+  }
+  Write-Host "Manifest check: OK (no special-use service, battery or install permissions)" -ForegroundColor Green
+} else {
+  Write-Host 'Manifest check: merged manifest not found, skipped' -ForegroundColor Yellow
+}
+
 $aab = Join-Path $app 'build\app\outputs\bundle\release\app-release.aab'
 if (-not (Test-Path $aab)) { throw "Bundle not found: $aab" }
 

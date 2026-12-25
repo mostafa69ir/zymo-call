@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_info.dart';
+
 /// Android only: keeps Zymo Call connected to our own server while it is in
 /// the background, so calls ring even where Google push (FCM) is blocked,
 /// e.g. in Iran. Backed by `KeepAliveService.kt` (a quiet ongoing
@@ -14,8 +16,13 @@ class KeepAliveService {
 
   static bool get isSupported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  /// The always-on connection and the battery request exist only in the
+  /// website APK. Google Play builds have no KeepAliveService (see
+  /// android/app/src/play/AndroidManifest.xml) and ring through FCM.
+  static bool get _keepAliveAvailable => isSupported && !AppInfo.isPlayBuild;
+
   static Future<void> start() async {
-    if (!isSupported) return;
+    if (!_keepAliveAvailable) return;
     try {
       await _channel.invokeMethod<void>('startKeepAlive');
     } catch (e) {
@@ -24,7 +31,7 @@ class KeepAliveService {
   }
 
   static Future<void> stop() async {
-    if (!isSupported) return;
+    if (!_keepAliveAvailable) return;
     try {
       await _channel.invokeMethod<void>('stopKeepAlive');
     } catch (_) {}
@@ -52,7 +59,7 @@ class KeepAliveService {
   /// True once: the phone limits Zymo Call in the background and we have not
   /// asked the user about it yet.
   static Future<bool> shouldAskBatteryExemption() async {
-    if (!isSupported) return false;
+    if (!_keepAliveAvailable) return false;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(_askedBatteryKey) ?? false) return false;
@@ -64,7 +71,7 @@ class KeepAliveService {
   }
 
   static Future<void> askBatteryExemption() async {
-    if (!isSupported) return;
+    if (!_keepAliveAvailable) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_askedBatteryKey, true);

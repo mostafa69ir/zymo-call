@@ -16,6 +16,21 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Google Play build: `flutter build appbundle --dart-define=STORE=play`
+// (release-play.ps1). Flutter hands dart-defines to Gradle as base64 entries.
+// Play builds get FCM everywhere, so they leave out the always-on
+// connection service (specialUse) and the battery-exemption permission,
+// which Google Play reviews strictly. The website APK keeps both.
+val isPlayBuild: Boolean = (project.findProperty("dart-defines") as String?)
+    ?.split(",")
+    ?.any {
+        try {
+            String(java.util.Base64.getDecoder().decode(it.trim())) == "STORE=play"
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    } ?: false
+
 android {
     // Kotlin package of the code; the app's identity is applicationId below.
     namespace = "com.example.zymo_call"
@@ -57,6 +72,11 @@ android {
                 storePassword = keystoreProperties["storePassword"] as String
             }
         }
+    }
+
+    if (isPlayBuild) {
+        // Merged over src/main/AndroidManifest.xml for release builds only.
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
     buildTypes {
