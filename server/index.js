@@ -1,5 +1,23 @@
 'use strict';
 
+// Recent server log lines, shown on the admin page (/admin → Logs).
+const LOG_RING_MAX = 1500;
+const logRing = [];
+for (const level of ['log', 'warn', 'error']) {
+  const original = console[level].bind(console);
+  console[level] = (...args) => {
+    try {
+      const text = args
+        .map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : JSON.stringify(a)))
+        .join(' ')
+        .slice(0, 2000);
+      logRing.push({ t: new Date().toISOString(), level, text });
+      if (logRing.length > LOG_RING_MAX) logRing.splice(0, logRing.length - LOG_RING_MAX);
+    } catch (_) {}
+    original(...args);
+  };
+}
+
 const { exec } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -1180,6 +1198,12 @@ app.post('/api/admin/reports/:id', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/admin/logs', requireAdmin, (req, res) => {
+  const q = String(req.query.q || '').toLowerCase().slice(0, 100);
+  const list = q ? logRing.filter((l) => l.text.toLowerCase().includes(q)) : logRing;
+  res.json({ ok: true, logs: list.slice(-500) });
+});
+
 app.get('/api/admin/bans', requireAdmin, (_req, res) => {
   res.json({ ok: true, bans: [...bannedIds.entries()].map(([id, info]) => ({ id, ...info })) });
 });
@@ -1392,6 +1416,7 @@ function removeSocketFromCurrentRoom(socket) {
   const roomId = socket.data.roomId;
   if (!roomId) return;
 
+  const callRoomsSnapshot = callRooms.get(roomId);
   const peers = rooms.get(roomId);
   if (peers) {
     peers.delete(socket.id);
@@ -1409,6 +1434,19 @@ function removeSocketFromCurrentRoom(socket) {
     roomId,
     peerId: socket.id,
   });
+
+  // The other person of a direct call may not have reached the room yet
+  // (still opening camera, waiting for a permission...): tell them by ID too,
+  // so their call screen does not wait forever.
+  const callRoom = callRoomsSnapshot || callRooms.get(roomId);
+  const leaverId = socket.data.personalId;
+  if (callRoom && leaverId && (leaverId === callRoom.callerId || leaverId === callRoom.targetId)) {
+    const otherId = leaverId === callRoom.callerId ? callRoom.targetId : callRoom.callerId;
+    for (const s of liveSocketsFor(otherId)) {
+      if (s.data.roomId === roomId) continue; // already told through the room
+      s.emit('peer-disconnected', { roomId, peerId: socket.id });
+    }
+  }
 
   console.log(
     `[Room ${roomId}] Peer ${socket.id} left (${peers ? peers.size : 0}/${MAX_PEERS_PER_ROOM})`
@@ -2558,6 +2596,9 @@ const ADMIN_PAGE_HTML = `<!DOCTYPE html>
   <div id="list"></div>
   <h2 style="font-size:1.1rem;margin-top:28px">Banned IDs</h2>
   <div class="card"><table id="bans"></table></div>
+  <h2 style="font-size:1.1rem;margin-top:28px">Server log</h2>
+  <div class="bar"><input id="logQ" placeholder="Filter, e.g. Room or 5555" style="flex:1"><button id="logBtn">Show</button></div>
+  <div class="card"><pre id="logs" style="white-space:pre-wrap;word-break:break-word;font-size:12px;margin:0;max-height:520px;overflow:auto"></pre></div>
 </div>
 </main>
 <script>
@@ -2658,6 +2699,17 @@ const ADMIN_PAGE_HTML = `<!DOCTYPE html>
       load();
     });
   });
+  function loadLogs() {
+    api('/api/admin/logs?q=' + encodeURIComponent($('logQ').value.trim())).then(function (res) {
+      if (!res.ok) return;
+      $('logs').textContent = res.logs.map(function (l) {
+        return new Date(l.t).toLocaleTimeString() + '  ' + (l.level === 'log' ? '' : l.level.toUpperCase() + ' ') + l.text;
+      }).join('\\n') || 'Nothing yet.';
+      $('logs').scrollTop = $('logs').scrollHeight;
+    });
+  }
+  $('logBtn').addEventListener('click', loadLogs);
+  $('logQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadLogs(); });
   $('go').addEventListener('click', function () {
     try { sessionStorage.setItem(KEY, $('key').value.trim()); } catch (e) {}
     load();

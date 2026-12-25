@@ -197,6 +197,7 @@ class _CallScreenState extends State<CallScreen> {
 
       _wireCallbacks();
       _signaling.joinRoom(widget.roomId);
+      _startConnectWatchdog();
     } on MediaPermissionException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -211,6 +212,27 @@ class _CallScreenState extends State<CallScreen> {
         _errorMessage = 'Failed to initialize call: $e';
       });
     }
+  }
+
+  Timer? _connectWatchdog;
+
+  /// A call that never gets going (the other side never arrives) must not
+  /// leave this screen waiting forever.
+  void _startConnectWatchdog() {
+    _connectWatchdog?.cancel();
+    _connectWatchdog = Timer(const Duration(seconds: 40), () {
+      if (!mounted || _isEnding) return;
+      const stuck = {
+        CallConnectionState.initializing,
+        CallConnectionState.waitingForPeer,
+        CallConnectionState.connecting,
+      };
+      if (!stuck.contains(_connectionState)) return;
+      setState(() {
+        _connectionState = CallConnectionState.error;
+        _errorMessage = 'Could not connect the call. Check the internet on both phones and try again.';
+      });
+    });
   }
 
   void _startDurationTimer() {
@@ -616,6 +638,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    _connectWatchdog?.cancel();
     _chatStorage.changes.removeListener(_onChatUpdated);
     _cleanupResources();
     super.dispose();
