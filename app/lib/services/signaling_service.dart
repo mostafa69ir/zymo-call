@@ -289,6 +289,9 @@ class SignalingService {
 
     _socket!.on('peer-disconnected', (data) {
       final peerId = data is Map ? (data['peerId']?.toString() ?? '') : '';
+      // Sent by ID too (when we had not reached the room yet): only for our call.
+      final roomId = data is Map ? (data['roomId']?.toString() ?? '') : '';
+      if (roomId.isNotEmpty && _currentRoomId != null && roomId != _currentRoomId) return;
       onPeerDisconnected?.call(peerId);
     });
 
