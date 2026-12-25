@@ -13,6 +13,7 @@ import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/e2ee_service.dart';
 import '../services/keep_alive_service.dart';
+import '../services/lock_screen_call_permission.dart';
 import '../services/logout_service.dart';
 import '../services/native_update_service.dart';
 import '../services/block_service.dart';
@@ -131,9 +132,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     MessageNotifications.openChatRequest.addListener(_onNotificationOpen);
     // Opened by tapping a message notification before this screen existed.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       _onNotificationOpen();
-      TermsService.askIfNeeded(context);
+      await TermsService.askIfNeeded(context);
+      if (mounted) await LockScreenCallPermission.askIfNeeded(context);
     });
     _signaling.onAccountDeleted = () => LogoutService.wipeAndRestart();
     _callHistory.changes.addListener(_refresh);
