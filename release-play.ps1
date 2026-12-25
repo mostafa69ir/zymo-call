@@ -38,9 +38,17 @@ $merged = Get-ChildItem -Path (Join-Path $app 'build\app\intermediates') -Recurs
   Where-Object { $_.FullName -match 'merged_manifest' -and $_.FullName -match 'release' } |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($merged) {
-  $text = Get-Content $merged.FullName -Raw
-  foreach ($bad in @('FOREGROUND_SERVICE_SPECIAL_USE', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'KeepAliveService', 'REQUEST_INSTALL_PACKAGES')) {
-    if ($text -match $bad) { throw "Play manifest still contains $bad ($($merged.FullName))" }
+  # Look only at real elements: comments (such as the one in
+  # src/play/AndroidManifest.xml) also name these and are not part of the app.
+  $text = (Get-Content $merged.FullName -Raw) -replace '(?s)<!--.*?-->', ''
+  $checks = [ordered]@{
+    'FOREGROUND_SERVICE_SPECIAL_USE permission' = '<uses-permission[^>]*FOREGROUND_SERVICE_SPECIAL_USE'
+    'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission' = '<uses-permission[^>]*REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'
+    'REQUEST_INSTALL_PACKAGES permission' = '<uses-permission[^>]*REQUEST_INSTALL_PACKAGES'
+    'KeepAliveService' = '<service[^>]*KeepAliveService'
+  }
+  foreach ($name in $checks.Keys) {
+    if ($text -match $checks[$name]) { throw "Play manifest still contains $name ($($merged.FullName))" }
   }
   Write-Host "Manifest check: OK (no special-use service, battery or install permissions)" -ForegroundColor Green
 } else {
