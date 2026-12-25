@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -45,7 +46,7 @@ class MessageNotifications {
     _ready = true;
     await _plugin.initialize(
       settings: const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        android: AndroidInitializationSettings('@drawable/ic_stat_notification'),
       ),
       onDidReceiveNotificationResponse: _onResponse,
       onDidReceiveBackgroundNotificationResponse: messageNotificationBackgroundResponse,
@@ -220,6 +221,18 @@ class MessageNotifications {
   static Future<void> handleReply(String chatKey, String text) async {
     final body = text.trim();
     if (body.isEmpty) return;
+    try {
+      await _sendReply(chatKey, body);
+    } catch (e) {
+      debugPrint('[Notifications] reply failed: $e');
+      final myId = await UserIdentityService.getPersonalId();
+      if (myId == null) return;
+      await _addLine(chatKey, 'You', '⚠️ Not sent. Open the app to send it.', mine: true);
+      await _show(chatKey, myId: myId);
+    }
+  }
+
+  static Future<void> _sendReply(String chatKey, String body) async {
     await init(background: true);
     final myId = await UserIdentityService.getPersonalId();
     if (myId == null) return;
@@ -274,6 +287,9 @@ class MessageNotifications {
 /// Reply / "Mark as read" pressed while the app is closed (own isolate).
 @pragma('vm:entry-point')
 Future<void> messageNotificationBackgroundResponse(NotificationResponse response) async {
+  // This runs in its own isolate: plugins (secure key storage, preferences,
+  // notifications) must be registered here first, or every call fails.
+  DartPluginRegistrant.ensureInitialized();
   try {
     final payload = jsonDecode(response.payload ?? '{}') as Map<String, dynamic>;
     final chatKey = payload['chat']?.toString();
@@ -285,5 +301,14 @@ Future<void> messageNotificationBackgroundResponse(NotificationResponse response
     }
   } catch (e) {
     debugPrint('[Notifications/BG] $e');
+    try {
+      final payload = jsonDecode(response.payload ?? '{}') as Map<String, dynamic>;
+      final chatKey = payload['chat']?.toString();
+      final myId = await UserIdentityService.getPersonalId();
+      if (chatKey != null && myId != null && response.actionId == MessageNotifications._replyAction) {
+        await MessageNotifications._addLine(chatKey, 'You', '⚠️ Not sent. Open the app to send it.', mine: true);
+        await MessageNotifications._show(chatKey, myId: myId);
+      }
+    } catch (_) {}
   }
 }

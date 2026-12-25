@@ -3,8 +3,8 @@ class AppInfo {
   AppInfo._();
 
   static const String appName = 'Zymo Call';
-  static const String version = '2.16.4';
-  static const String buildNumber = '50';
+  static const String version = '2.16.5';
+  static const String buildNumber = '51';
   static const String fullVersion = 'v$version ($buildNumber)';
   static const String developerNameFa = 'مصطفی خادم حسینی';
   static const String developerNameEn = 'Mostafa Khadem Hosseini';
