@@ -111,6 +111,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Incoming call dialog state
   String? _incomingCallUuid;
   bool _incomingIsVideo = true;
+  // The call dialogs' own routes, so closing one never pops another screen
+  // or dialog that happens to be on top (and never leaves it stuck).
+  Route<dynamic>? _incomingDialogRoute;
+  Route<dynamic>? _outgoingDialogRoute;
+  // Calls that already ended (cancelled, missed, declined, answered): a late
+  // duplicate "incoming call" for one of them is ignored.
+  final Set<String> _endedCallUuids = <String>{};
   bool _isIncomingDialogOpen = false;
   Timer? _incomingRingTimeout;
 
@@ -414,6 +421,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!kIsWeb && callUuid.isNotEmpty) {
         _pushCallKit.endCall(callUuid);
       }
+      if (callUuid.isNotEmpty) _endedCallUuids.add(callUuid);
       if (_isIncomingDialogOpen &&
           (callUuid.isEmpty || callUuid == _incomingCallUuid)) {
         if (callerId.isNotEmpty) {
@@ -998,6 +1006,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
+        _outgoingDialogRoute = ModalRoute.of(dialogContext);
         return AlertDialog(
           icon: Icon(
             isVideo ? Icons.videocam_rounded : Icons.call_rounded,
@@ -1038,6 +1047,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       },
     ).then((_) {
       _isOutgoingDialogOpen = false;
+      _outgoingDialogRoute = null;
       RingtoneService.stop();
       if (!_enteringCallFromDialog) {
         RingtoneService.setKeepScreenOn(false);
@@ -1046,15 +1056,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  /// Closes [route] wherever it is in the stack: pop when it is on top,
+  /// otherwise remove it without touching the routes above it.
+  void _closeDialogRoute(Route<dynamic>? route) {
+    if (route == null || !route.isActive) return;
+    final navigator = route.navigator;
+    if (navigator == null) return;
+    if (route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
+
   void _dismissOutgoingDialog({bool keepScreenAwake = false}) {
     RingtoneService.stop();
     if (!keepScreenAwake) {
       RingtoneService.setKeepScreenOn(false);
     }
-    if (_isOutgoingDialogOpen && mounted) {
-      _isOutgoingDialogOpen = false;
-      Navigator.of(context, rootNavigator: true).pop();
-    }
+    _isOutgoingDialogOpen = false;
+    final route = _outgoingDialogRoute;
+    _outgoingDialogRoute = null;
+    if (mounted) _closeDialogRoute(route);
     _outgoingTargetId = null;
     _outgoingRoomId = null;
   }
@@ -1065,6 +1088,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required String callUuid,
     required bool isVideo,
   }) {
+    if (_endedCallUuids.contains(callUuid)) return; // late duplicate of an ended call
     if (_isIncomingDialogOpen || !mounted) return;
     _isIncomingDialogOpen = true;
     _incomingCallUuid = callUuid;
@@ -1091,6 +1115,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
+        _incomingDialogRoute = ModalRoute.of(dialogContext);
         return AlertDialog(
           icon: Icon(
             isVideo ? Icons.video_call_rounded : Icons.phone_in_talk_rounded,
@@ -1168,6 +1193,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ).then((_) {
       _incomingRingTimeout?.cancel();
       _isIncomingDialogOpen = false;
+      _incomingDialogRoute = null;
+      _endedCallUuids.add(callUuid);
       _incomingCallUuid = null;
       RingtoneService.stop();
       if (!_enteringCallFromDialog) {
@@ -1183,11 +1210,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!keepScreenAwake) {
       RingtoneService.setKeepScreenOn(false);
     }
-    if (_isIncomingDialogOpen && mounted) {
-      _isIncomingDialogOpen = false;
-      _incomingCallUuid = null;
-      Navigator.of(context, rootNavigator: true).pop();
-    }
+    final uuid = _incomingCallUuid;
+    if (uuid != null) _endedCallUuids.add(uuid);
+    _isIncomingDialogOpen = false;
+    _incomingCallUuid = null;
+    final route = _incomingDialogRoute;
+    _incomingDialogRoute = null;
+    if (mounted) _closeDialogRoute(route);
   }
 
   void _enterCallRoom(
