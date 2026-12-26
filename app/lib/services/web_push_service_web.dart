@@ -42,7 +42,24 @@ class WebPushService {
   /// The app is in front: clear the number on the app icon. Done here in the
   /// app itself (not only in web_push.js): set the badge to 0 and ask the
   /// service worker to reset its count.
+  static bool _watchingVisibility = false;
+
   static void clearBadge(String reason) {
+    // The app's own "resumed" event does not always fire for an iPhone
+    // home-screen app, so also watch the page becoming visible.
+    if (!_watchingVisibility) {
+      _watchingVisibility = true;
+      try {
+        final doc = globalContext['document'] as JSObject?;
+        doc?.callMethod<JSAny?>(
+          'addEventListener'.toJS,
+          'visibilitychange'.toJS,
+          ((JSAny? _) {
+            if ((doc['visibilityState'] as JSString?)?.toDart == 'visible') clearBadge('visible');
+          }).toJS,
+        );
+      } catch (_) {}
+    }
     final now = DateTime.now();
     final log = _lastBadgeLog == null || now.difference(_lastBadgeLog!).inSeconds >= 2;
     if (log) _lastBadgeLog = now;
@@ -62,13 +79,23 @@ class WebPushService {
       } else if (log) {
         _badgeLog('$reason: no setAppBadge in this browser');
       }
+      // The worker keeps the count. On iPhone it often does not "control" the
+      // page, so reach it through its registration instead.
       final sw = nav.has('serviceWorker') ? nav['serviceWorker'] as JSObject? : null;
-      final controller = sw?['controller'] as JSObject?;
-      if (controller != null) {
-        controller.callMethod<JSAny?>('postMessage'.toJS, {'type': 'zymo-clear-badge'}.jsify());
-        if (log) _badgeLog('$reason: message to worker sent');
-      } else if (log) {
-        _badgeLog('$reason: no service worker controls the page');
+      if (sw != null) {
+        final regPromise = sw.callMethod<JSPromise<JSAny?>>('getRegistration'.toJS, '/'.toJS);
+        regPromise.toDart.then((regAny) {
+          final reg = regAny as JSObject?;
+          final worker = (reg?['active'] ?? reg?['waiting'] ?? reg?['installing']) as JSObject?;
+          if (worker == null) {
+            if (log) _badgeLog('$reason: no service worker registration');
+            return;
+          }
+          worker.callMethod<JSAny?>('postMessage'.toJS, {'type': 'zymo-clear-badge'}.jsify());
+          if (log) _badgeLog('$reason: message to worker sent');
+        }, onError: (Object e) {
+          if (log) _badgeLog('$reason: getRegistration failed $e');
+        });
       }
     } catch (e) {
       if (log) _badgeLog('$reason: error $e');
