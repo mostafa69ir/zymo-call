@@ -105,28 +105,56 @@
   // Seen notifications (messages, missed calls) are removed too, so the
   // next one starts the count from 1 again. A ringing call stays. The service
   // worker does the work (see zymo_push_sw.js); the page clears its own view.
-  function clearBadge() {
+  // Temporary: sends what happens to the badge to the admin page's log.
+  function badgeLog(msg) {
+    try {
+      fetch('/api/client-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag: 'badge-page', msg: msg }),
+        keepalive: true,
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
+  var lastClearLog = 0;
+  function clearBadge(reason) {
     try {
       if (document.visibilityState !== 'visible') return;
+      var why = typeof reason === 'string' ? reason : (reason && reason.type) || 'call';
+      var now = Date.now();
+      var log = now - lastClearLog > 2000;
+      if (log) lastClearLog = now;
       // setAppBadge(0) clears; clearAppBadge() alone does not work on every iPhone.
       if (navigator.setAppBadge) {
-        navigator.setAppBadge(0).catch(function () {
+        navigator.setAppBadge(0).then(function () {
+          if (log) badgeLog(why + ': page setAppBadge(0) ok');
+        }).catch(function (e) {
+          if (log) badgeLog(why + ': page setAppBadge(0) failed ' + e);
           if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
         });
       } else if (navigator.clearAppBadge) {
         navigator.clearAppBadge().catch(function () {});
+        if (log) badgeLog(why + ': page has clearAppBadge only');
+      } else if (log) {
+        badgeLog(why + ': page has no badge API');
       }
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.ready
           .then(function (reg) {
             var sw = reg.active || navigator.serviceWorker.controller;
             if (sw) sw.postMessage({ type: 'zymo-clear-badge' });
+            if (log) badgeLog(why + ': message to worker ' + (sw ? 'sent (' + (sw.scriptURL || '') + ')' : 'NO worker'));
           })
-          .catch(function () {});
+          .catch(function (e) {
+            if (log) badgeLog(why + ': worker not ready ' + e);
+          });
       }
-    } catch (_) {}
+    } catch (e) {
+      badgeLog('clearBadge error ' + e);
+    }
   }
-  clearBadge();
+  clearBadge('load');
   document.addEventListener('visibilitychange', clearBadge);
   window.addEventListener('focus', clearBadge);
   window.addEventListener('pageshow', clearBadge);
