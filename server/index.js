@@ -861,6 +861,17 @@ function relayEnvelope({ fromId, toId, groupId, id, enc, timestampMs }) {
   return 'queued';
 }
 
+// Short diagnostic lines from the web app and its service worker (badge,
+// notifications), shown on the admin page's Server log. Tiny and rate limited.
+app.post('/api/client-log', (req, res) => {
+  const ip = requestIp(req);
+  if (!rateLimit(`clientlog:${ip}`, 60, 10 * 60 * 1000)) return res.status(429).end();
+  const tag = String((req.body && req.body.tag) || 'web').replace(/[^\w-]/g, '').slice(0, 20);
+  const msg = String((req.body && req.body.msg) || '').replace(/[\r\n]+/g, ' ').slice(0, 300);
+  if (msg) console.log(`[Client ${tag}] ${msg}`);
+  res.status(204).end();
+});
+
 app.post('/api/chat/send', (req, res) => {
   const fromId = String(req.get('x-zymo-personal-id') || '').trim();
   const deviceId = String(req.get('x-zymo-device-id') || '').trim();
