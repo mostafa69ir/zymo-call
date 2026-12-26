@@ -104,6 +104,37 @@ class MessageNotifications {
     await _show(chatKey, myId: myId);
   }
 
+  /// "Missed call" notification for a call that rang while the app was in
+  /// the background and was not answered (also puts the dot on the app icon).
+  static Future<void> showMissedCall({
+    required String chatKey,
+    required String callerName,
+    required bool isVideo,
+    int count = 1,
+  }) async {
+    if (!supported) return;
+    await init();
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'zymo_missed_calls',
+        'Missed calls',
+        channelDescription: 'Calls you did not answer',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+        category: AndroidNotificationCategory.missedCall,
+        autoCancel: true,
+        number: count,
+      ),
+    );
+    await _plugin.show(
+      id: ('missed:$chatKey').hashCode & 0x7fffffff,
+      title: isVideo ? 'Missed video call' : 'Missed voice call',
+      body: callerName,
+      notificationDetails: details,
+      payload: jsonEncode({'chat': chatKey}),
+    );
+  }
+
   static Future<List<Map<String, dynamic>>> _lines(String chatKey) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -193,6 +224,7 @@ class MessageNotifications {
     try {
       await init();
       await _plugin.cancel(id: _idFor(chatKey));
+      await _plugin.cancel(id: ('missed:$chatKey').hashCode & 0x7fffffff);
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
       final all = _readMap(prefs.getString(_linesKey));

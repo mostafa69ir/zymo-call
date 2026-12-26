@@ -448,6 +448,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             isVideo: _incomingIsVideo,
             missed: true,
           );
+          // Rang while the app was in the background: leave a notification
+          // (and the dot on the app icon), like a missed phone call.
+          if (_appLifecycle != AppLifecycleState.resumed && MessageNotifications.supported) {
+            MessageNotifications.showMissedCall(
+              chatKey: callerId,
+              callerName: _contacts.displayNameFor(callerId),
+              isVideo: _incomingIsVideo,
+            );
+          }
         }
         _dismissIncomingDialog();
         _showSnackBar('Missed call.');
