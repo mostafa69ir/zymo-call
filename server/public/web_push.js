@@ -103,25 +103,26 @@
 
   // The app is open and in front: the number on the icon has been seen.
   // Seen notifications (messages, missed calls) are removed too, so the
-  // next one starts the count from 1 again. A ringing call stays.
+  // next one starts the count from 1 again. A ringing call stays. The service
+  // worker does the work (see zymo_push_sw.js); the page clears its own view.
   function clearBadge() {
     try {
       if (document.visibilityState !== 'visible') return;
       if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistration().then(function (reg) {
-          if (!reg || !reg.getNotifications) return;
-          return reg.getNotifications().then(function (list) {
-            for (var i = 0; i < list.length; i++) {
-              if ((list[i].tag || '').indexOf('zymo-call-') !== 0) list[i].close();
-            }
-          });
-        }).catch(function () {});
+        navigator.serviceWorker.ready
+          .then(function (reg) {
+            var sw = reg.active || navigator.serviceWorker.controller;
+            if (sw) sw.postMessage({ type: 'zymo-clear-badge' });
+          })
+          .catch(function () {});
       }
     } catch (_) {}
   }
   clearBadge();
   document.addEventListener('visibilitychange', clearBadge);
+  window.addEventListener('focus', clearBadge);
+  window.addEventListener('pageshow', clearBadge);
 
   window.zymoWebPush = {
     isSupported: isSupported,
