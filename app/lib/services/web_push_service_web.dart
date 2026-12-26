@@ -2,8 +2,6 @@ import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
-import 'package:http/http.dart' as http;
-
 @JS('zymoWebPush.clearBadge')
 external void _jsClearBadge();
 
@@ -26,27 +24,14 @@ external JSPromise<JSString> _jsEnableAndSubscribe();
 class WebPushService {
   WebPushService._();
 
-  static DateTime? _lastBadgeLog;
-
-  /// Temporary: badge diagnostics to the admin page's Server log.
-  static void _badgeLog(String msg) {
-    try {
-      http.post(
-        Uri.base.resolve('/api/client-log'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'tag': 'badge-app', 'msg': msg}),
-      );
-    } catch (_) {}
-  }
-
-  /// The app is in front: clear the number on the app icon. Done here in the
-  /// app itself (not only in web_push.js): set the badge to 0 and ask the
-  /// service worker to reset its count.
   static bool _watchingVisibility = false;
 
+  /// The app is in front: clear the number on the app icon and ask the
+  /// service worker (which keeps the count) to reset it. Done here in the app
+  /// itself, because web_push.js alone did not do it on iPhone.
   static void clearBadge(String reason) {
-    // The app's own "resumed" event does not always fire for an iPhone
-    // home-screen app, so also watch the page becoming visible.
+    // Flutter's "resumed" does not always fire for an iPhone home-screen app,
+    // so also watch the page becoming visible.
     if (!_watchingVisibility) {
       _watchingVisibility = true;
       try {
@@ -60,48 +45,23 @@ class WebPushService {
         );
       } catch (_) {}
     }
-    final now = DateTime.now();
-    final log = _lastBadgeLog == null || now.difference(_lastBadgeLog!).inSeconds >= 2;
-    if (log) _lastBadgeLog = now;
     try {
       final nav = globalContext['navigator'] as JSObject?;
       if (nav == null) return;
       if (nav.has('setAppBadge')) {
-        final promise = nav.callMethod<JSPromise<JSAny?>>('setAppBadge'.toJS, 0.toJS);
-        promise.toDart.then(
-          (_) {
-            if (log) _badgeLog('$reason: app setAppBadge(0) ok');
-          },
-          onError: (Object e) {
-            if (log) _badgeLog('$reason: app setAppBadge(0) failed $e');
-          },
-        );
-      } else if (log) {
-        _badgeLog('$reason: no setAppBadge in this browser');
+        nav.callMethod<JSPromise<JSAny?>>('setAppBadge'.toJS, 0.toJS).toDart.then((_) {}, onError: (Object _) {});
       }
-      // The worker keeps the count. On iPhone it often does not "control" the
-      // page, so reach it through its registration instead.
+      // On iPhone the worker often does not "control" the page, and at app
+      // start it is not active yet: `ready` waits for it.
       final sw = nav.has('serviceWorker') ? nav['serviceWorker'] as JSObject? : null;
       if (sw != null) {
-        // `ready` waits until the worker is registered and active (at app start
-        // it is not yet; getRegistration then returned nothing).
-        final regPromise = sw['ready'] as JSPromise<JSAny?>;
-        regPromise.toDart.then((regAny) {
+        (sw['ready'] as JSPromise<JSAny?>).toDart.then((regAny) {
           final reg = regAny as JSObject?;
           final worker = (reg?['active'] ?? reg?['waiting'] ?? reg?['installing']) as JSObject?;
-          if (worker == null) {
-            if (log) _badgeLog('$reason: no service worker registration');
-            return;
-          }
-          worker.callMethod<JSAny?>('postMessage'.toJS, {'type': 'zymo-clear-badge'}.jsify());
-          if (log) _badgeLog('$reason: message to worker sent');
-        }, onError: (Object e) {
-          if (log) _badgeLog('$reason: getRegistration failed $e');
-        });
+          worker?.callMethod<JSAny?>('postMessage'.toJS, {'type': 'zymo-clear-badge'}.jsify());
+        }, onError: (Object _) {});
       }
-    } catch (e) {
-      if (log) _badgeLog('$reason: error $e');
-    }
+    } catch (_) {}
     try {
       _jsClearBadge();
     } catch (_) {}
