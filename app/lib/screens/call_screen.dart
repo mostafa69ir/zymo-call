@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import '../config/webrtc_config.dart';
+import '../services/call_history_service.dart';
 import '../services/chat_storage_service.dart';
 import '../services/contacts_service.dart';
 import '../services/push_callkit_service.dart';
@@ -656,6 +657,8 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void dispose() {
     if (CallScreen.activeRoomId == widget.roomId) CallScreen.activeRoomId = null;
+    // Its line in the chat gets the call's length ("· 2:31").
+    CallHistoryService.instance.callEnded(widget.roomId, seconds: _elapsedSeconds);
     _connectWatchdog?.cancel();
     _chatStorage.changes.removeListener(_onChatUpdated);
     _cleanupResources();

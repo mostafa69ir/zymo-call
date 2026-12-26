@@ -1805,6 +1805,8 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildTicks(ChatMessage msg, bool isDark, Color metaColor) {
+    // A call's line in the chat was never sent as a message: no ticks.
+    if (msg.id.startsWith('call-')) return const SizedBox.shrink();
     final status = msg.status;
     if (status == 'sent') {
       return Icon(Icons.done_rounded, size: 15, color: metaColor);
