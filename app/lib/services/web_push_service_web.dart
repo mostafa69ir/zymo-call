@@ -83,7 +83,9 @@ class WebPushService {
       // page, so reach it through its registration instead.
       final sw = nav.has('serviceWorker') ? nav['serviceWorker'] as JSObject? : null;
       if (sw != null) {
-        final regPromise = sw.callMethod<JSPromise<JSAny?>>('getRegistration'.toJS, '/'.toJS);
+        // `ready` waits until the worker is registered and active (at app start
+        // it is not yet; getRegistration then returned nothing).
+        final regPromise = sw['ready'] as JSPromise<JSAny?>;
         regPromise.toDart.then((regAny) {
           final reg = regAny as JSObject?;
           final worker = (reg?['active'] ?? reg?['waiting'] ?? reg?['installing']) as JSObject?;
