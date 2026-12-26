@@ -1,9 +1,9 @@
 {
   "android": {
-    "build": 33,
-    "version": "2.11.0",
-    "url": "https://zymoweb.com/downloads/ZymoCall-v2.11.0.apk",
-    "notes": "Voice and video messages: hold the mic to record, tap it to switch to video. Profile photo and name, reply, reactions, read receipts, a new look and more. Coming from 2.7.3 or older: write down your ID and recovery code, then uninstall the old app first."
+    "build": 58,
+    "version": "2.16.12",
+    "url": "https://zymoweb.com/downloads/ZymoCall-v2.16.12.apk",
+    "notes": "Calls now show in the chat with their length. Block and report users, message notifications with Reply, missed-call notifications, lock-screen call screen and many call fixes."
   },
   "ios": {
     "build": 0,
