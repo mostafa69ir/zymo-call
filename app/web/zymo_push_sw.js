@@ -8,53 +8,80 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(self.clients.claim());
 });
 
-// Number on the app icon (iPhone home-screen app, iOS 16.4+, and desktop
-// browsers that support it): missed calls and messages still in the
-// notification list. A call that is ringing right now does not count.
-function updateBadge() {
-  if (!self.navigator || typeof self.navigator.setAppBadge !== 'function') {
-    return Promise.resolve();
-  }
-  return self.registration
-    .getNotifications()
-    .then(function (list) {
-      var n = 0;
-      for (var i = 0; i < list.length; i++) {
-        var tag = list[i].tag || '';
-        if (tag.indexOf('zymo-call-') === 0) continue;
-        n++;
-      }
-      return n > 0 ? self.navigator.setAppBadge(n) : self.navigator.clearAppBadge();
+// Number on the app icon (iPhone home-screen app, iOS 16.4+, and installed
+// desktop apps): messages and missed calls since the app was last opened.
+// Kept as our own counter, not by counting notifications: on iPhone the
+// delivered notifications cannot always be read back or closed from here.
+var BADGE_CACHE = 'zymo-badge-v1';
+var BADGE_KEY = '/__zymo_badge_count';
+
+function readBadgeCount() {
+  return caches
+    .open(BADGE_CACHE)
+    .then(function (cache) {
+      return cache.match(BADGE_KEY);
+    })
+    .then(function (res) {
+      return res ? res.text() : '0';
+    })
+    .then(function (t) {
+      var n = parseInt(t, 10);
+      return isNaN(n) ? 0 : n;
+    })
+    .catch(function () {
+      return 0;
+    });
+}
+
+function writeBadgeCount(n) {
+  return caches
+    .open(BADGE_CACHE)
+    .then(function (cache) {
+      return cache.put(BADGE_KEY, new Response(String(n)));
     })
     .catch(function () {});
 }
 
-// The open app says it is in front: the messages and missed calls have been
-// seen. Done here, not in the page: on iPhone only the service worker can
-// reliably see and close its notifications.
+function showBadge(n) {
+  var nav = self.navigator;
+  if (!nav || typeof nav.setAppBadge !== 'function') return Promise.resolve();
+  // setAppBadge(0) clears it; clearAppBadge() does not work everywhere.
+  return nav.setAppBadge(n > 0 ? n : 0).catch(function () {
+    if (n <= 0 && typeof nav.clearAppBadge === 'function') return nav.clearAppBadge();
+  });
+}
+
+function addToBadge() {
+  return readBadgeCount().then(function (n) {
+    n = n + 1;
+    return writeBadgeCount(n).then(function () {
+      return showBadge(n);
+    });
+  });
+}
+
+function clearBadge() {
+  return writeBadgeCount(0).then(function () {
+    return showBadge(0);
+  });
+}
+
+// The open app says it is in front: everything has been seen.
 self.addEventListener('message', function (event) {
   var d = event.data || {};
   if (d.type !== 'zymo-clear-badge') return;
   event.waitUntil(
-    self.registration
-      .getNotifications()
-      .then(function (list) {
-        for (var i = 0; i < list.length; i++) {
-          if ((list[i].tag || '').indexOf('zymo-call-') !== 0) list[i].close();
-        }
-      })
-      .catch(function () {})
-      .then(function () {
-        if (self.navigator && typeof self.navigator.clearAppBadge === 'function') {
-          return self.navigator.clearAppBadge();
-        }
-      })
-      .catch(function () {})
+    clearBadge().then(function () {
+      return self.registration
+        .getNotifications()
+        .then(function (list) {
+          for (var i = 0; i < list.length; i++) {
+            if ((list[i].tag || '').indexOf('zymo-call-') !== 0) list[i].close();
+          }
+        })
+        .catch(function () {});
+    })
   );
-});
-
-self.addEventListener('notificationclose', function (event) {
-  event.waitUntil(updateBadge());
 });
 
 self.addEventListener('push', function (event) {
@@ -94,7 +121,7 @@ self.addEventListener('push', function (event) {
           tag: 'zymo-msg-' + (data.messageId || Date.now()),
           data: { url: data.url || 'https://call.zymoweb.com/' },
         })
-        .then(updateBadge)
+        .then(addToBadge)
     );
     return;
   }
@@ -114,7 +141,7 @@ self.addEventListener('push', function (event) {
           silent: true,
           data: { url: 'https://call.zymoweb.com/' },
         });
-      }).then(updateBadge)
+      }).then(addToBadge)
     );
     return;
   }
@@ -133,12 +160,11 @@ self.addEventListener('push', function (event) {
         callerId: callerId,
         callUuid: callUuid,
       },
-    }).then(updateBadge)
+    })
   );
 });
 
 self.addEventListener('notificationclick', function (event) {
-  updateBadge();
   event.notification.close();
   var targetUrl =
     (event.notification && event.notification.data && event.notification.data.url) ||
