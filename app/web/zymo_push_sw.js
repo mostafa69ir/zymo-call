@@ -42,30 +42,13 @@ function writeBadgeCount(n) {
     .catch(function () {});
 }
 
-// Temporary: badge diagnostics to the admin page's log.
-function swLog(msg) {
-  try {
-    return fetch('/api/client-log', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tag: 'badge-sw', msg: msg }),
-    }).catch(function () {});
-  } catch (_) {
-    return Promise.resolve();
-  }
-}
-
 function showBadge(n) {
   var nav = self.navigator;
   if (!nav || typeof nav.setAppBadge !== 'function') return Promise.resolve();
   // setAppBadge(0) clears it; clearAppBadge() does not work everywhere.
   return nav
     .setAppBadge(n > 0 ? n : 0)
-    .then(function () {
-      return swLog('setAppBadge(' + n + ') ok');
-    })
-    .catch(function (e) {
-      swLog('setAppBadge(' + n + ') failed ' + e);
+    .catch(function () {
       if (n <= 0 && typeof nav.clearAppBadge === 'function') return nav.clearAppBadge();
     });
 }
@@ -89,7 +72,6 @@ function clearBadge() {
 self.addEventListener('message', function (event) {
   var d = event.data || {};
   if (d.type !== 'zymo-clear-badge') return;
-  swLog('clear message received');
   event.waitUntil(
     clearBadge().then(function () {
       return self.registration
