@@ -3,7 +3,7 @@
 class WebPushService {
   WebPushService._();
 
-  static void clearBadge() {}
+  static void clearBadge(String reason) {}
 
   static bool get isSupported => false;
 

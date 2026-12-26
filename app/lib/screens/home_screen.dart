@@ -133,6 +133,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     MessageNotifications.openChatRequest.addListener(_onNotificationOpen);
     // Opened by tapping a message notification before this screen existed.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (kIsWeb) WebPushService.clearBadge('start');
       _onNotificationOpen();
       await TermsService.askIfNeeded(context);
       if (mounted) await LockScreenCallPermission.askIfNeeded(context);
@@ -656,7 +657,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) MessageNotifications.drainOutbox();
     // Web: a hidden page (iPhone home-screen app in the background) is frozen,
     // so the server must ring it and announce messages by push instead.
-    if (kIsWeb && state == AppLifecycleState.resumed) WebPushService.clearBadge();
+    if (kIsWeb && state == AppLifecycleState.resumed) WebPushService.clearBadge('resumed');
     if (kIsWeb) {
       _signaling.setAppState(
         foreground: state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,
