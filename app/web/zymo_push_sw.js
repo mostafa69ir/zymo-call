@@ -83,6 +83,22 @@ self.addEventListener('push', function (event) {
 
   var tag = roomId ? 'zymo-call-' + roomId : 'zymo-call';
 
+  if (type === 'chat_message') {
+    // One notification per message (not replacing each other), so the number
+    // on the icon counts them; not the ringing-call style.
+    var fromId = data.fromId || '';
+    event.waitUntil(
+      self.registration
+        .showNotification(data.title || ('Message from ID ' + fromId), {
+          body: data.body || 'New message',
+          tag: 'zymo-msg-' + (data.messageId || Date.now()),
+          data: { url: data.url || 'https://call.zymoweb.com/' },
+        })
+        .then(updateBadge)
+    );
+    return;
+  }
+
   if (type === 'call_cancelled') {
     // Every push must show a notification: Safari on iPhone turns push off for
     // a web app after a few pushes that show nothing. So the ringing
