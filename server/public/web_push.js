@@ -108,7 +108,14 @@
   function clearBadge() {
     try {
       if (document.visibilityState !== 'visible') return;
-      if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
+      // setAppBadge(0) clears; clearAppBadge() alone does not work on every iPhone.
+      if (navigator.setAppBadge) {
+        navigator.setAppBadge(0).catch(function () {
+          if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
+        });
+      } else if (navigator.clearAppBadge) {
+        navigator.clearAppBadge().catch(function () {});
+      }
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.ready
           .then(function (reg) {
@@ -125,6 +132,7 @@
   window.addEventListener('pageshow', clearBadge);
 
   window.zymoWebPush = {
+    clearBadge: clearBadge,
     isSupported: isSupported,
     isIosBrowserNotInstalled: isIosBrowserNotInstalled,
     getPermission: getPermission,
