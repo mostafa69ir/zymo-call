@@ -3,6 +3,8 @@
 class WebPushService {
   WebPushService._();
 
+  static void clearBadge() {}
+
   static bool get isSupported => false;
 
   static bool get isIosBrowserNotInstalled => false;

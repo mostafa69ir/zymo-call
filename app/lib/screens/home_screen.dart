@@ -656,6 +656,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) MessageNotifications.drainOutbox();
     // Web: a hidden page (iPhone home-screen app in the background) is frozen,
     // so the server must ring it and announce messages by push instead.
+    if (kIsWeb && state == AppLifecycleState.resumed) WebPushService.clearBadge();
     if (kIsWeb) {
       _signaling.setAppState(
         foreground: state == AppLifecycleState.resumed || state == AppLifecycleState.inactive,

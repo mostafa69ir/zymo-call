@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:js_interop';
 
+@JS('zymoWebPush.clearBadge')
+external void _jsClearBadge();
+
 @JS('zymoWebPush.isSupported')
 external bool _jsIsSupported();
 
@@ -19,6 +22,13 @@ external JSPromise<JSString> _jsEnableAndSubscribe();
 /// Browser / iOS 16.4+ PWA Web Push controller backed by `web/web_push.js`.
 class WebPushService {
   WebPushService._();
+
+  /// The app is in front: clear the number on the app icon.
+  static void clearBadge() {
+    try {
+      _jsClearBadge();
+    } catch (_) {}
+  }
 
   static bool get isSupported {
     try {
