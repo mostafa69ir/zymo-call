@@ -8,6 +8,31 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(self.clients.claim());
 });
 
+// Number on the app icon (iPhone home-screen app, iOS 16.4+, and desktop
+// browsers that support it): missed calls and messages still in the
+// notification list. A call that is ringing right now does not count.
+function updateBadge() {
+  if (!self.navigator || typeof self.navigator.setAppBadge !== 'function') {
+    return Promise.resolve();
+  }
+  return self.registration
+    .getNotifications()
+    .then(function (list) {
+      var n = 0;
+      for (var i = 0; i < list.length; i++) {
+        var tag = list[i].tag || '';
+        if (tag.indexOf('zymo-call-') === 0) continue;
+        n++;
+      }
+      return n > 0 ? self.navigator.setAppBadge(n) : self.navigator.clearAppBadge();
+    })
+    .catch(function () {});
+}
+
+self.addEventListener('notificationclose', function (event) {
+  event.waitUntil(updateBadge());
+});
+
 self.addEventListener('push', function (event) {
   var data = {};
   try {
@@ -49,7 +74,7 @@ self.addEventListener('push', function (event) {
           silent: true,
           data: { url: 'https://call.zymoweb.com/' },
         });
-      })
+      }).then(updateBadge)
     );
     return;
   }
@@ -68,11 +93,12 @@ self.addEventListener('push', function (event) {
         callerId: callerId,
         callUuid: callUuid,
       },
-    })
+    }).then(updateBadge)
   );
 });
 
 self.addEventListener('notificationclick', function (event) {
+  updateBadge();
   event.notification.close();
   var targetUrl =
     (event.notification && event.notification.data && event.notification.data.url) ||

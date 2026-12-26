@@ -101,6 +101,28 @@
     }
   }
 
+  // The app is open and in front: the number on the icon has been seen.
+  // Seen notifications (messages, missed calls) are removed too, so the
+  // next one starts the count from 1 again. A ringing call stays.
+  function clearBadge() {
+    try {
+      if (document.visibilityState !== 'visible') return;
+      if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistration().then(function (reg) {
+          if (!reg || !reg.getNotifications) return;
+          return reg.getNotifications().then(function (list) {
+            for (var i = 0; i < list.length; i++) {
+              if ((list[i].tag || '').indexOf('zymo-call-') !== 0) list[i].close();
+            }
+          });
+        }).catch(function () {});
+      }
+    } catch (_) {}
+  }
+  clearBadge();
+  document.addEventListener('visibilitychange', clearBadge);
+
   window.zymoWebPush = {
     isSupported: isSupported,
     isIosBrowserNotInstalled: isIosBrowserNotInstalled,
