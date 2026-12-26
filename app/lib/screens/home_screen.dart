@@ -125,6 +125,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _callHistory.myPersonalId = widget.personalId;
     _chatStorage.changes.addListener(_refresh);
     _contacts.changes.addListener(_refresh);
     ProfileService.instance.changes.addListener(_refresh);
@@ -312,6 +313,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             peerId: widget.initialCallerId!,
             isOutgoing: false,
             isVideo: widget.initialIsVideoCall,
+            roomId: widget.initialRoomId,
           );
         }
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -427,6 +429,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     _signaling.onCallRejected = (data) {
       final targetId = data['targetId']?.toString() ?? _outgoingTargetId ?? 'User';
+      _callHistory.callEnded(data['roomId']?.toString() ?? _outgoingRoomId, note: 'Declined');
       _dismissOutgoingDialog();
       _showSnackBar('${_contacts.displayNameFor(targetId)} declined the call.');
     };
@@ -705,6 +708,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       peerId: targetId,
       isOutgoing: true,
       isVideo: isVideo,
+      roomId: roomId,
     );
 
     _signaling.callUser(
@@ -1073,6 +1077,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   roomId: roomId,
                   callUuid: callUuid,
                 );
+                _callHistory.callEnded(roomId, note: 'Cancelled');
                 _dismissOutgoingDialog();
               },
               icon: const Icon(Icons.call_end_rounded),
@@ -1196,6 +1201,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   isOutgoing: false,
                   isVideo: isVideo,
                   missed: true,
+                  declined: true,
                 );
                 _signaling.rejectCall(
                   callerId: callerId,
@@ -1224,6 +1230,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   peerId: callerId,
                   isOutgoing: false,
                   isVideo: isVideo,
+                  roomId: roomId,
                 );
                 _signaling.acceptCall(
                   callerId: callerId,
@@ -1576,7 +1583,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   const SizedBox(height: 4),
                                   Row(
                                     children: [
-                                      if (fromMe && !conv.lastMessage.startsWith('🚫')) ...[
+                                      if (fromMe &&
+                                          !conv.lastMessage.startsWith('🚫') &&
+                                          !conv.lastMessage.startsWith('📞') &&
+                                          !conv.lastMessage.startsWith('📹')) ...[
                                         Icon(
                                           conv.lastStatus == 'sent'
                                               ? Icons.done_rounded

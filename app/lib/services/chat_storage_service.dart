@@ -356,6 +356,7 @@ class ChatStorageService {
   Future<bool> addMessage(
     ChatMessage message, {
     required String myPersonalId,
+    bool countUnread = true,
   }) async {
     await ensureLoaded();
     final isIncoming = message.fromId != myPersonalId;
@@ -378,7 +379,7 @@ class ChatStorageService {
       list.removeRange(0, list.length - _maxMessagesPerPeer);
     }
 
-    if (isIncoming && _activeOpenPeerId != peerId) {
+    if (isIncoming && countUnread && _activeOpenPeerId != peerId) {
       _unreadCounts[peerId] = (_unreadCounts[peerId] ?? 0) + 1;
     }
 

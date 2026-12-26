@@ -54,6 +54,14 @@ class CallHistoryService {
   static const int _maxEntries = 100;
 
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
+
+  /// The Personal ID of this device's user, so outgoing calls go into the
+  /// chat as "mine". Set by the home screen.
+  String myPersonalId = '';
+
+  /// Call room -> the call's line in the chat, filled in (duration, "No
+  /// answer") when the call ends.
+  final Map<String, _ChatCallLine> _openCallLines = {};
   final List<CallLogEntry> _entries = [];
   bool _loaded = false;
 
@@ -87,6 +95,8 @@ class CallHistoryService {
     required bool isOutgoing,
     required bool isVideo,
     bool missed = false,
+    bool declined = false,
+    String? roomId,
   }) async {
     await ensureLoaded();
     if (peerId.trim().isEmpty) return;
@@ -108,21 +118,66 @@ class CallHistoryService {
     await _persist();
     changes.value++;
 
-    // A missed incoming call also shows in the chat with that person, like
-    // WhatsApp ("📞 Missed voice call 09:01"), and counts as unread there.
-    if (missed && !isOutgoing) {
-      await ChatStorageService.instance.addMessage(
-        ChatMessage(
-          id: 'call-$id',
-          fromId: peerId.trim(),
-          toId: '',
-          text: isVideo ? '📹 Missed video call' : '📞 Missed voice call',
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
-        ),
-        // Only used to tell incoming from outgoing: this one is incoming.
-        myPersonalId: '',
+    // Every call also shows in the chat with that person, like WhatsApp
+    // ("📞 Voice call 09:01"). Only a missed incoming call counts as unread.
+    final peer = peerId.trim();
+    final kindLabel = isVideo ? 'video call' : 'voice call';
+    final icon = isVideo ? '📹' : '📞';
+    final String text;
+    if (isOutgoing) {
+      text = '$icon Outgoing $kindLabel';
+    } else if (declined) {
+      text = '$icon Declined $kindLabel';
+    } else if (missed) {
+      text = '$icon Missed $kindLabel';
+    } else {
+      text = '$icon Incoming $kindLabel';
+    }
+    if (isOutgoing && myPersonalId.isEmpty) return;
+    final messageId = 'call-$id';
+    await ChatStorageService.instance.addMessage(
+      ChatMessage(
+        id: messageId,
+        fromId: isOutgoing ? myPersonalId : peer,
+        toId: isOutgoing ? peer : myPersonalId,
+        text: text,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+      myPersonalId: myPersonalId,
+      countUnread: missed && !declined && !isOutgoing,
+    );
+    if (roomId != null && roomId.isNotEmpty && !missed && !declined) {
+      _openCallLines[roomId] = _ChatCallLine(
+        peerId: peer,
+        messageId: messageId,
+        text: text,
+        isOutgoing: isOutgoing,
       );
     }
+  }
+
+  /// The call in [roomId] is over: add its length to its line in the chat
+  /// ("📞 Outgoing voice call · 2:31"), or [note] / "No answer" if it never
+  /// connected.
+  Future<void> callEnded(String? roomId, {int seconds = 0, String? note}) async {
+    if (roomId == null || roomId.isEmpty) return;
+    final line = _openCallLines.remove(roomId);
+    if (line == null) return;
+    String suffix;
+    if (seconds > 0) {
+      final h = seconds ~/ 3600;
+      final m = (seconds % 3600) ~/ 60;
+      final s = (seconds % 60).toString().padLeft(2, '0');
+      suffix = h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
+    } else {
+      suffix = note ?? (line.isOutgoing ? 'No answer' : '');
+    }
+    if (suffix.isEmpty) return;
+    await ChatStorageService.instance.updateMessage(
+      line.peerId,
+      line.messageId,
+      (m) => m.copyWith(text: '${line.text} · $suffix'),
+    );
   }
 
   Future<void> clearAll() async {
@@ -142,4 +197,18 @@ class CallHistoryService {
       debugPrint('[CallHistory] Failed to persist call logs: $e');
     }
   }
+}
+
+class _ChatCallLine {
+  const _ChatCallLine({
+    required this.peerId,
+    required this.messageId,
+    required this.text,
+    required this.isOutgoing,
+  });
+
+  final String peerId;
+  final String messageId;
+  final String text;
+  final bool isOutgoing;
 }
