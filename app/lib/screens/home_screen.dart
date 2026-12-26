@@ -1029,11 +1029,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     RingtoneService.startOutgoingRingback();
     final targetLabel = _contacts.displayNameFor(targetId);
 
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
+    _pushCallDialog(
+      onRoute: (route) => _outgoingDialogRoute = route,
       builder: (dialogContext) {
-        _outgoingDialogRoute = ModalRoute.of(dialogContext);
         return AlertDialog(
           icon: Icon(
             isVideo ? Icons.videocam_rounded : Icons.call_rounded,
@@ -1081,6 +1079,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       _enteringCallFromDialog = false;
     });
+  }
+
+  /// Shows a call dialog and hands its route over right away. showDialog
+  /// would only let us see the route once it is drawn, and nothing is drawn
+  /// while the app is in the background: a call cancelled meanwhile could not
+  /// close it, and it showed up, dead, when the app came back.
+  Future<void> _pushCallDialog({
+    required void Function(Route<dynamic> route) onRoute,
+    required WidgetBuilder builder,
+  }) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+      context: context,
+      builder: builder,
+      barrierDismissible: false,
+      barrierColor: Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+    );
+    onRoute(route);
+    return navigator.push<void>(route);
   }
 
   /// Closes [route] wherever it is in the stack: pop when it is on top,
@@ -1138,11 +1156,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _dismissIncomingDialog();
     });
 
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
+    _pushCallDialog(
+      onRoute: (route) => _incomingDialogRoute = route,
       builder: (dialogContext) {
-        _incomingDialogRoute = ModalRoute.of(dialogContext);
         return AlertDialog(
           icon: Icon(
             isVideo ? Icons.video_call_rounded : Icons.phone_in_talk_rounded,
