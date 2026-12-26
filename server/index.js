@@ -184,8 +184,16 @@ const offlineMessages = new Map();
 // Rooms created by direct calls: roomId -> { callerId, targetId, createdAt }.
 // Only these two Personal IDs may join such a room.
 const callRooms = new Map();
+// Direct-call rooms that already finished: roomId -> endedAt. A call screen
+// opened late (an old notification, an app brought back from the
+// background) must not sit alone in an old room waiting for someone.
+const endedCallRooms = new Map();
+const ENDED_CALL_ROOM_TTL_MS = 60 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
+  for (const [roomId, endedAt] of endedCallRooms.entries()) {
+    if (now - endedAt > ENDED_CALL_ROOM_TTL_MS) endedCallRooms.delete(roomId);
+  }
   for (const [roomId, entry] of callRooms.entries()) {
     if (now - entry.createdAt > CALL_ROOM_TTL_MS && !rooms.has(roomId)) {
       callRooms.delete(roomId);
@@ -1423,7 +1431,10 @@ function removeSocketFromCurrentRoom(socket) {
     if (peers.size === 0) {
       rooms.delete(roomId);
       // Call finished: nobody may reuse this room's participant list.
-      if (!pendingCalls.has(roomId)) callRooms.delete(roomId);
+      if (!pendingCalls.has(roomId)) {
+        if (callRooms.has(roomId)) endedCallRooms.set(roomId, Date.now());
+        callRooms.delete(roomId);
+      }
     }
   }
 
@@ -2381,6 +2392,14 @@ io.on('connection', (socket) => {
     // Slows down anyone trying to guess room numbers.
     if (!rateLimit(`join:ip:${ip}`, 30, 60 * 1000)) {
       const errorRes = { ok: false, error: 'RATE_LIMITED' };
+      socket.emit('room-error', errorRes);
+      if (typeof ack === 'function') ack(errorRes);
+      return;
+    }
+
+    if (endedCallRooms.has(roomId) && !callRooms.has(roomId)) {
+      console.log(`[Room ${roomId}] Rejected ${socket.id}: this call already ended`);
+      const errorRes = { ok: false, error: 'CALL_ENDED', roomId };
       socket.emit('room-error', errorRes);
       if (typeof ack === 'function') ack(errorRes);
       return;

@@ -385,6 +385,14 @@ class _CallScreenState extends State<CallScreen> {
 
     _signaling.onRoomError = (message) {
       if (!mounted) return;
+      if (message == 'CALL_ENDED') {
+        // This call finished while this screen was on its way: just close.
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(behavior: SnackBarBehavior.floating, content: Text('That call has already ended.')),
+        );
+        _endCall(peerEnded: true);
+        return;
+      }
       setState(() {
         _connectionState = CallConnectionState.error;
         _errorMessage = message;
