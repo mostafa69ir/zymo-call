@@ -29,6 +29,30 @@ function updateBadge() {
     .catch(function () {});
 }
 
+// The open app says it is in front: the messages and missed calls have been
+// seen. Done here, not in the page: on iPhone only the service worker can
+// reliably see and close its notifications.
+self.addEventListener('message', function (event) {
+  var d = event.data || {};
+  if (d.type !== 'zymo-clear-badge') return;
+  event.waitUntil(
+    self.registration
+      .getNotifications()
+      .then(function (list) {
+        for (var i = 0; i < list.length; i++) {
+          if ((list[i].tag || '').indexOf('zymo-call-') !== 0) list[i].close();
+        }
+      })
+      .catch(function () {})
+      .then(function () {
+        if (self.navigator && typeof self.navigator.clearAppBadge === 'function') {
+          return self.navigator.clearAppBadge();
+        }
+      })
+      .catch(function () {})
+  );
+});
+
 self.addEventListener('notificationclose', function (event) {
   event.waitUntil(updateBadge());
 });
@@ -58,6 +82,22 @@ self.addEventListener('push', function (event) {
       '&autojoin=1');
 
   var tag = roomId ? 'zymo-call-' + roomId : 'zymo-call';
+
+  if (type === 'chat_message') {
+    // One notification per message (not replacing each other), so the number
+    // on the icon counts them; not the ringing-call style.
+    var fromId = data.fromId || '';
+    event.waitUntil(
+      self.registration
+        .showNotification(data.title || ('Message from ID ' + fromId), {
+          body: data.body || 'New message',
+          tag: 'zymo-msg-' + (data.messageId || Date.now()),
+          data: { url: data.url || 'https://call.zymoweb.com/' },
+        })
+        .then(updateBadge)
+    );
+    return;
+  }
 
   if (type === 'call_cancelled') {
     // Every push must show a notification: Safari on iPhone turns push off for
