@@ -58,6 +58,20 @@ if ($merged) {
 $aab = Join-Path $app 'build\app\outputs\bundle\release\app-release.aab'
 if (-not (Test-Path $aab)) { throw "Bundle not found: $aab" }
 
+# Both ARM ABIs must be in the bundle, each with Flutter and WebRTC, or 32-bit
+# phones cannot install (or the app crashes at launch).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($aab)
+try {
+  $names = $zip.Entries | ForEach-Object { $_.FullName }
+} finally { $zip.Dispose() }
+foreach ($abi in 'arm64-v8a', 'armeabi-v7a') {
+  foreach ($lib in 'libflutter.so', 'libjingle_peerconnection_so.so') {
+    if (-not ($names -contains "base/lib/$abi/$lib")) { throw "Bundle is missing base/lib/$abi/$lib" }
+  }
+}
+Write-Host 'ABI check: OK (arm64-v8a and armeabi-v7a, each with Flutter and WebRTC)' -ForegroundColor Green
+
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $out = Join-Path $dist "ZymoCall-v$version-play.aab"
