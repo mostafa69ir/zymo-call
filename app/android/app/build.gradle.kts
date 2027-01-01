@@ -110,11 +110,15 @@ dependencies {
 // so an x86_64 or 32-bit ARM folder would otherwise hold WebRTC without
 // libflutter.so and crash at launch. Debug builds keep every ABI so the x86_64
 // emulator still works.
+// The Google Play bundle also keeps 32-bit ARM (armeabi-v7a): many older and
+// low-cost phones run a 32-bit Android and could not install an arm64-only
+// build. Play sends each phone only its own ABI, so the download size for
+// 64-bit phones does not change.
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
-        variant.packaging.jniLibs.excludes.addAll(
-            listOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")
-        )
+        val dropped = mutableListOf("lib/x86_64/**", "lib/x86/**")
+        if (!isPlayBuild) dropped.add("lib/armeabi-v7a/**")
+        variant.packaging.jniLibs.excludes.addAll(dropped)
     }
 }
 
